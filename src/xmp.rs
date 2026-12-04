@@ -1,0 +1,450 @@
+//! XMP sidecars, Camera Raw style: `<name>.xmp` next to the raw file.
+//!
+//! Standard `crs:` attributes carry the settings other raw editors understand; the
+//! complete Ljos state is stored as JSON in `ljos:Settings`. When a sidecar already
+//! exists (Lightroom, Bridge, darktable...), everything we do not manage is preserved:
+//! the file is spliced, not regenerated.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use quick_xml::Reader;
+use quick_xml::events::{BytesStart, Event};
+
+use crate::settings::{FilmProfile, Settings, WbMode};
+
+pub const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
+pub const NS_LJOS: &str = "https://github.com/andreatorti-01/ljos/ns/1.0/";
+pub const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
+
+pub fn sidecar_path(raw: &Path) -> PathBuf {
+    raw.with_extension("xmp")
+}
+
+fn esc(s: &str) -> String {
+    quick_xml::escape::escape(s).into_owned()
+}
+
+fn f(v: f32) -> String {
+    let r = (v * 100.0).round() / 100.0;
+    if r == r.trunc() { format!("{}", r as i64) } else { format!("{r}") }
+}
+
+fn signed(v: f32) -> String {
+    let s = f(v);
+    if v > 0.0 && !s.starts_with('+') { format!("+{s}") } else { s }
+}
+
+/// `crs:` attributes for the settings (name without prefix, value).
+fn crs_fields(s: &Settings) -> Vec<(&'static str, String)> {
+    let b = &s.basic;
+    let d = &s.detail;
+    let g = &s.grading;
+    let e = &s.effects;
+    let mut v: Vec<(&'static str, String)> = vec![
+        ("Version", "15.0".into()),
+        ("ProcessVersion", "11.0".into()),
+        (
+            "WhiteBalance",
+            match b.wb_mode {
+                WbMode::AsShot => "As Shot",
+                WbMode::Auto => "Auto",
+                WbMode::Custom => "Custom",
+            }
+            .into(),
+        ),
+    ];
+    if b.wb_mode == WbMode::Custom {
+        v.push(("Temperature", f(b.temperature.round())));
+        v.push(("Tint", signed(b.tint.round())));
+    }
+    v.extend([
+        ("Exposure2012", signed(b.exposure)),
+        ("Contrast2012", signed(b.contrast)),
+        ("Highlights2012", signed(b.highlights)),
+        ("Shadows2012", signed(b.shadows)),
+        ("Whites2012", signed(b.whites)),
+        ("Blacks2012", signed(b.blacks)),
+        ("Texture", signed(b.texture)),
+        ("Clarity2012", signed(b.clarity)),
+        ("Dehaze", signed(b.dehaze)),
+        ("Sharpness", f(d.sharpen_amount)),
+        ("SharpenRadius", signed(d.sharpen_radius)),
+        ("SharpenDetail", f(d.sharpen_detail)),
+        ("SharpenEdgeMasking", f(d.sharpen_masking)),
+        ("LuminanceSmoothing", f(d.nr_luma)),
+        ("LuminanceNoiseReductionDetail", f(d.nr_luma_detail)),
+        ("ColorNoiseReduction", f(d.nr_chroma)),
+        ("ColorNoiseReductionDetail", f(d.nr_chroma_detail)),
+        ("ColorGradeShadowHue", f(g.shadows.hue)),
+        ("ColorGradeShadowSat", f(g.shadows.sat)),
+        ("ColorGradeShadowLum", signed(g.shadows.lum)),
+        ("ColorGradeMidtoneHue", f(g.midtones.hue)),
+        ("ColorGradeMidtoneSat", f(g.midtones.sat)),
+        ("ColorGradeMidtoneLum", signed(g.midtones.lum)),
+        ("ColorGradeHighlightHue", f(g.highlights.hue)),
+        ("ColorGradeHighlightSat", f(g.highlights.sat)),
+        ("ColorGradeHighlightLum", signed(g.highlights.lum)),
+        ("ColorGradeBlending", f(g.blending)),
+        ("SplitToningBalance", signed(g.balance)),
+        ("LensProfileEnable", if s.optics.enable_profile { "1" } else { "0" }.into()),
+        ("LensProfileDistortionScale", f(s.optics.distortion)),
+        ("LensProfileVignettingScale", f(s.optics.vignetting)),
+        ("AutoLateralCA", if s.optics.remove_ca { "1" } else { "0" }.into()),
+        ("PostCropVignetteAmount", signed(e.vignette_amount)),
+        ("PostCropVignetteMidpoint", f(e.vignette_midpoint)),
+        ("PostCropVignetteRoundness", signed(e.vignette_roundness)),
+        ("PostCropVignetteFeather", f(e.vignette_feather)),
+        ("PostCropVignetteHighlightContrast", f(e.vignette_highlights)),
+        ("GrainAmount", f(e.grain_amount)),
+        ("GrainSize", f(e.grain_size)),
+        ("GrainFrequency", f(e.grain_roughness)),
+    ]);
+    v
+}
+
+/// Settings from `crs:` attributes, for sidecars written by other applications.
+fn settings_from_crs(a: &BTreeMap<String, String>) -> Settings {
+    let mut s = Settings::default();
+    let g = |k: &str| a.get(&format!("crs:{k}")).and_then(|v| v.trim().trim_start_matches('+').parse::<f32>().ok());
+    macro_rules! set {
+        ($field:expr, $key:expr) => {
+            if let Some(v) = g($key) {
+                $field = v;
+            }
+        };
+    }
+    match a.get("crs:WhiteBalance").map(String::as_str) {
+        Some("As Shot") | None => {}
+        Some("Auto") => s.basic.wb_mode = WbMode::Auto,
+        Some(_) => s.basic.wb_mode = WbMode::Custom,
+    }
+    set!(s.basic.temperature, "Temperature");
+    set!(s.basic.tint, "Tint");
+    set!(s.basic.exposure, "Exposure2012");
+    set!(s.basic.contrast, "Contrast2012");
+    set!(s.basic.highlights, "Highlights2012");
+    set!(s.basic.shadows, "Shadows2012");
+    set!(s.basic.whites, "Whites2012");
+    set!(s.basic.blacks, "Blacks2012");
+    set!(s.basic.texture, "Texture");
+    set!(s.basic.clarity, "Clarity2012");
+    set!(s.basic.dehaze, "Dehaze");
+    set!(s.detail.sharpen_amount, "Sharpness");
+    set!(s.detail.sharpen_radius, "SharpenRadius");
+    set!(s.detail.sharpen_detail, "SharpenDetail");
+    set!(s.detail.sharpen_masking, "SharpenEdgeMasking");
+    set!(s.detail.nr_luma, "LuminanceSmoothing");
+    set!(s.detail.nr_luma_detail, "LuminanceNoiseReductionDetail");
+    set!(s.detail.nr_chroma, "ColorNoiseReduction");
+    set!(s.detail.nr_chroma_detail, "ColorNoiseReductionDetail");
+    set!(s.grading.shadows.hue, "ColorGradeShadowHue");
+    set!(s.grading.shadows.sat, "ColorGradeShadowSat");
+    set!(s.grading.shadows.lum, "ColorGradeShadowLum");
+    set!(s.grading.midtones.hue, "ColorGradeMidtoneHue");
+    set!(s.grading.midtones.sat, "ColorGradeMidtoneSat");
+    set!(s.grading.midtones.lum, "ColorGradeMidtoneLum");
+    set!(s.grading.highlights.hue, "ColorGradeHighlightHue");
+    set!(s.grading.highlights.sat, "ColorGradeHighlightSat");
+    set!(s.grading.highlights.lum, "ColorGradeHighlightLum");
+    set!(s.grading.blending, "ColorGradeBlending");
+    set!(s.grading.balance, "SplitToningBalance");
+    set!(s.optics.distortion, "LensProfileDistortionScale");
+    set!(s.optics.vignetting, "LensProfileVignettingScale");
+    if let Some(v) = g("LensProfileEnable") {
+        s.optics.enable_profile = v != 0.0;
+    }
+    if let Some(v) = g("AutoLateralCA") {
+        s.optics.remove_ca = v != 0.0;
+    }
+    set!(s.effects.vignette_amount, "PostCropVignetteAmount");
+    set!(s.effects.vignette_midpoint, "PostCropVignetteMidpoint");
+    set!(s.effects.vignette_roundness, "PostCropVignetteRoundness");
+    set!(s.effects.vignette_feather, "PostCropVignetteFeather");
+    set!(s.effects.vignette_highlights, "PostCropVignetteHighlightContrast");
+    set!(s.effects.grain_amount, "GrainAmount");
+    set!(s.effects.grain_size, "GrainSize");
+    set!(s.effects.grain_roughness, "GrainFrequency");
+    s
+}
+
+fn is_managed(key: &str) -> bool {
+    key.starts_with("crs:")
+        || key.starts_with("ljos:")
+        || key == "xmlns:crs"
+        || key == "xmlns:ljos"
+        || key == "xmp:ModifyDate"
+        || key == "xmp:MetadataDate"
+}
+
+/// All attributes of an element as (key, unescaped value).
+#[allow(deprecated)]
+fn attrs(e: &BytesStart) -> BTreeMap<String, String> {
+    e.attributes()
+        .flatten()
+        .filter_map(|a| {
+            let k = a.key.as_ref().to_string();
+            let v = a.unescape_value().ok()?.into_owned();
+            Some((k, v))
+        })
+        .collect()
+}
+
+/// Reads settings from a sidecar. `Ok(None)` when there is none or it has no edits.
+pub fn read(raw: &Path) -> Result<Option<Settings>> {
+    let p = sidecar_path(raw);
+    let Ok(doc) = std::fs::read_to_string(&p) else { return Ok(None) };
+    parse(&doc)
+}
+
+pub fn parse(doc: &str) -> Result<Option<Settings>> {
+    let mut r = Reader::from_str(doc);
+    let mut all = BTreeMap::new();
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == "rdf:Description" => {
+                all.extend(attrs(&e));
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(anyhow::anyhow!("xmp parse: {e}")),
+            _ => {}
+        }
+    }
+    if let Some(js) = all.get("ljos:Settings") {
+        let s: Settings = serde_json::from_str(js).context("ljos:Settings")?;
+        return Ok(Some(s));
+    }
+    if all.keys().any(|k| k.starts_with("crs:")) {
+        return Ok(Some(settings_from_crs(&all)));
+    }
+    Ok(None)
+}
+
+/// Current UTC time as an XMP date.
+fn now_iso() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (days, secs) = ((t / 86400) as i64, t % 86400);
+    // Civil date from days since 1970-01-01 (H. Hinnant's algorithm).
+    let z = days + 719468;
+    let era = z.div_euclid(146097);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + if m <= 2 { 1 } else { 0 };
+    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
+/// Attribute text for our managed fields, each on its own line.
+fn managed_attrs(s: &Settings, indent: &str) -> Result<String> {
+    let json = serde_json::to_string(s)?;
+    let now = now_iso();
+    let mut out = String::new();
+    let mut push = |k: &str, v: &str| {
+        out.push_str(&format!("\n{indent}{k}=\"{}\"", esc(v)));
+    };
+    push("xmlns:crs", NS_CRS);
+    push("xmlns:ljos", NS_LJOS);
+    push("xmp:ModifyDate", &now);
+    push("xmp:MetadataDate", &now);
+    for (k, v) in crs_fields(s) {
+        push(&format!("crs:{k}"), &v);
+    }
+    push(
+        "ljos:FilmProfile",
+        match s.film {
+            FilmProfile::None => "None",
+            FilmProfile::KodakGold200 => "Kodak Gold 200",
+        },
+    );
+    push("ljos:Settings", &json);
+    Ok(out)
+}
+
+fn fresh(s: &Settings) -> Result<String> {
+    Ok(format!(
+        "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
+<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Ljos {}\">\n \
+<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n  \
+<rdf:Description rdf:about=\"\"\n    xmlns:xmp=\"{NS_XMP}\"\n    xmp:CreatorTool=\"Ljos {}\"{}/>\n \
+</rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>\n",
+        env!("CARGO_PKG_VERSION"),
+        env!("CARGO_PKG_VERSION"),
+        managed_attrs(s, "    ")?
+    ))
+}
+
+/// Rebuilds a start tag keeping unmanaged attributes verbatim (raw, still escaped).
+fn rebuild_tag(e: &BytesStart, extra: &str, empty: bool) -> String {
+    let name = e.name().as_ref().to_string();
+    let mut t = format!("<{name}");
+    let mut has_xmp_ns = false;
+    for a in e.attributes().flatten() {
+        let k = a.key.as_ref().to_string();
+        if is_managed(&k) {
+            continue;
+        }
+        has_xmp_ns |= k == "xmlns:xmp";
+        let v = a.value.to_string();
+        let q = if v.contains('"') { '\'' } else { '"' };
+        t.push_str(&format!("\n    {k}={q}{v}{q}"));
+    }
+    if !extra.is_empty() && !has_xmp_ns {
+        t.push_str(&format!("\n    xmlns:xmp=\"{NS_XMP}\""));
+    }
+    t.push_str(extra);
+    t.push_str(if empty { "/>" } else { ">" });
+    t
+}
+
+/// Splices our fields into an existing sidecar.
+fn merge(doc: &str, s: &Settings) -> Result<String> {
+    let mut r = Reader::from_str(doc);
+    let mut out = String::with_capacity(doc.len() + 4096);
+    let mut last = 0usize;
+    let mut depth = 0usize;
+    let mut desc_depth: Option<usize> = None;
+    let mut done = false;
+    let mut skip_from: Option<(usize, usize)> = None; // (start pos, depth)
+    loop {
+        let p0 = r.buffer_position() as usize;
+        let ev = r.read_event().map_err(|e| anyhow::anyhow!("xmp parse: {e}"))?;
+        let p1 = r.buffer_position() as usize;
+        match ev {
+            Event::Start(e) | Event::Empty(e) => {
+                let empty = p1 > 1 && doc.as_bytes()[p1 - 2] == b'/';
+                let name = e.name().as_ref().to_string();
+                if skip_from.is_none() {
+                    if name == "rdf:Description" {
+                        let extra = if done { String::new() } else { managed_attrs(s, "    ")? };
+                        out.push_str(&doc[last..p0]);
+                        out.push_str(&rebuild_tag(&e, &extra, empty));
+                        last = p1;
+                        done = true;
+                        if !empty {
+                            desc_depth = Some(depth);
+                        }
+                    } else if desc_depth == Some(depth.wrapping_sub(1))
+                        && (name.starts_with("crs:") || name.starts_with("ljos:"))
+                    {
+                        // Managed child element: drop it (with its leading whitespace).
+                        let start = doc[..p0].trim_end().len();
+                        out.push_str(&doc[last..start]);
+                        if empty {
+                            last = p1;
+                        } else {
+                            skip_from = Some((start, depth));
+                        }
+                    }
+                }
+                if !empty {
+                    depth += 1;
+                }
+            }
+            Event::End(e) => {
+                depth -= 1;
+                if let Some((_, d)) = skip_from
+                    && d == depth
+                {
+                    skip_from = None;
+                    last = p1;
+                }
+                if desc_depth == Some(depth) && e.name().as_ref() == "rdf:Description" {
+                    desc_depth = None;
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+    if !done {
+        // Not an XMP packet we understand: replace it.
+        return fresh(s);
+    }
+    out.push_str(&doc[last..]);
+    Ok(out)
+}
+
+/// Writes (or updates) the sidecar of a raw file, atomically.
+pub fn write(raw: &Path, s: &Settings) -> Result<()> {
+    let p = sidecar_path(raw);
+    let doc = match std::fs::read_to_string(&p) {
+        Ok(old) => merge(&old, s)?,
+        Err(_) => fresh(s)?,
+    };
+    crate::export::write_atomic(&p, doc.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::{Mask, MaskShape};
+
+    fn sample() -> Settings {
+        let mut s = Settings::default();
+        s.basic.exposure = 0.65;
+        s.basic.wb_mode = WbMode::Custom;
+        s.basic.temperature = 4800.0;
+        s.basic.tint = -7.0;
+        s.film = FilmProfile::KodakGold200;
+        s.masks.push(Mask {
+            name: "sky <&> \"quote\"".into(),
+            shape: MaskShape::Linear { x0: 0.1, y0: 0.0, x1: 0.1, y1: 0.4 },
+            ..Default::default()
+        });
+        s
+    }
+
+    #[test]
+    fn roundtrip_fresh() {
+        let s = sample();
+        let doc = fresh(&s).unwrap();
+        assert!(doc.contains("crs:Exposure2012=\"+0.65\""), "{doc}");
+        assert_eq!(parse(&doc).unwrap().unwrap(), s);
+    }
+
+    #[test]
+    fn merge_preserves_foreign_content() {
+        let lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 7.0">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+    xmp:Rating="3"
+    crs:Exposure2012="+1.20"
+    crs:Contrast2012="-10">
+   <dc:subject>
+    <rdf:Bag>
+     <rdf:li>holiday</rdf:li>
+    </rdf:Bag>
+   </dc:subject>
+   <crs:ToneCurvePV2012>
+    <rdf:Seq>
+     <rdf:li>0, 0</rdf:li>
+    </rdf:Seq>
+   </crs:ToneCurvePV2012>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+        // Import from Lightroom's crs fields.
+        let imported = parse(lr).unwrap().unwrap();
+        assert_eq!(imported.basic.exposure, 1.2);
+        assert_eq!(imported.basic.contrast, -10.0);
+        let s = sample();
+        let out = merge(lr, &s).unwrap();
+        assert!(out.contains("xmp:Rating=\"3\""));
+        assert!(out.contains("<rdf:li>holiday</rdf:li>"));
+        assert!(!out.contains("ToneCurvePV2012"));
+        assert!(!out.contains("+1.20"));
+        assert_eq!(out.matches("xmlns:crs").count(), 1);
+        assert_eq!(parse(&out).unwrap().unwrap(), s);
+        // Idempotent apart from timestamps.
+        let again = merge(&out, &s).unwrap();
+        assert_eq!(parse(&again).unwrap().unwrap(), s);
+        assert_eq!(again.len(), out.len());
+    }
+}

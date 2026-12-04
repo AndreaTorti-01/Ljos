@@ -12,6 +12,7 @@ pub enum WbMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Basic {
     pub wb_mode: WbMode,
     pub temperature: f32, // Kelvin
@@ -47,6 +48,7 @@ impl Default for Basic {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Detail {
     pub sharpen_amount: f32,  // 0..150
     pub sharpen_radius: f32,  // 0.5..3.0 px
@@ -76,6 +78,7 @@ impl Default for Detail {
 /// One control point of the HSL tool. Center and widths live in an OkLCh-derived
 /// hue / saturation / lightness space (hue in degrees, s and l in 0..1).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct HslPoint {
     pub enabled: bool,
     pub hue: f32,
@@ -107,6 +110,7 @@ impl Default for HslPoint {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Wheel {
     pub hue: f32, // degrees
     pub sat: f32, // 0..100
@@ -114,6 +118,7 @@ pub struct Wheel {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ColorGrading {
     pub shadows: Wheel,
     pub midtones: Wheel,
@@ -135,6 +140,7 @@ impl Default for ColorGrading {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Optics {
     pub enable_profile: bool,
     /// Lensfun lens model; empty = automatic from EXIF.
@@ -157,6 +163,7 @@ impl Default for Optics {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Effects {
     pub vignette_amount: f32,    // -100..100
     pub vignette_midpoint: f32,  // 0..100
@@ -195,6 +202,7 @@ impl Default for Effects {
 /// *oriented* image (after the 90° rotations). Center/size are normalized to the
 /// oriented image's width and height.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Geometry {
     /// Extra quarter turns clockwise applied on top of the camera orientation (0..3).
     pub quarter_turns: u8,
@@ -230,6 +238,7 @@ pub enum MaskShape {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct LocalAdjust {
     pub temperature: f32, // -100..100
     pub tint: f32,
@@ -246,6 +255,7 @@ pub struct LocalAdjust {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Mask {
     pub name: String,
     pub enabled: bool,
@@ -254,7 +264,9 @@ pub struct Mask {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Settings {
+    pub film: FilmProfile,
     pub basic: Basic,
     pub detail: Detail,
     pub hsl: Vec<HslPoint>,
@@ -263,6 +275,25 @@ pub struct Settings {
     pub effects: Effects,
     pub geometry: Geometry,
     pub masks: Vec<Mask>,
+}
+
+impl Default for Mask {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            enabled: true,
+            shape: MaskShape::Radial { cx: 0.5, cy: 0.33, rx: 0.2, ry: 0.15, angle: 0.0, feather: 50.0, invert: false },
+            adjust: LocalAdjust::default(),
+        }
+    }
+}
+
+/// Film emulation profile, applied in place of the global tone curve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum FilmProfile {
+    #[default]
+    None,
+    KodakGold200,
 }
 
 pub const MAX_MASKS: usize = 16;

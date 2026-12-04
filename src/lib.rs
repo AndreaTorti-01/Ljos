@@ -8,3 +8,4 @@ pub mod raw;
 pub mod render;
 pub mod settings;
 pub mod tone;
+pub mod xmp;

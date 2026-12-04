@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use ljos::{color, export, gpu::Gpu, lens::LensCorrection, raw, render, settings::Settings};
 
 fn usage() -> ! {
-    eprintln!("usage: ljos [files or folders...]\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q]");
+    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto]\n         [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
     std::process::exit(2)
 }
 
@@ -16,12 +16,27 @@ fn cli_render(args: &[String]) -> Result<()> {
     let input = PathBuf::from(&args[0]);
     let out = PathBuf::from(&args[1]);
     let mut o = export::ExportOptions::default();
+    let mut s = ljos::xmp::read(&input)?.unwrap_or_default();
+    let mut sets: Vec<String> = Vec::new();
+    let mut variants: Option<String> = None;
     let mut i = 2;
     while i < args.len() {
         let v = args.get(i + 1).context("missing value")?;
         match args[i].as_str() {
             "--long" => o.long_edge = v.parse()?,
             "--quality" => o.quality = v.parse()?,
+            "--set" => sets.push(v.clone()),
+            "--variants" => variants = Some(std::fs::read_to_string(v)?),
+            "--settings" => s = serde_json::from_str(&std::fs::read_to_string(v)?)?,
+            "--space" => {
+                o.space = match v.as_str() {
+                    "srgb" => color::OutputSpace::Srgb,
+                    "p3" => color::OutputSpace::DisplayP3,
+                    "adobe" => color::OutputSpace::AdobeRgb,
+                    "prophoto" => color::OutputSpace::ProPhoto,
+                    _ => bail!("unknown space {v}"),
+                }
+            }
             _ => bail!("unknown option {}", args[i]),
         }
         i += 2;
@@ -39,10 +54,27 @@ fn cli_render(args: &[String]) -> Result<()> {
     let src = render::load_source(&gpu, &rd)?;
     drop(rd);
     let t2 = t0.elapsed();
-    let s = Settings::default();
+    if !sets.is_empty() {
+        s = apply_sets(&s, &sets)?;
+    }
     let lens = LensCorrection::for_photo(&src.meta, &s.optics.lens_override);
     let output = Arc::new(color::OutputTransform::standard(o.space));
     let mut r = render::Renderer::new();
+    if let Some(list) = variants {
+        // One output per line: "<out file> path=value path=value ..." relative to the base settings.
+        let dir = out.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        for line in list.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let mut parts = line.split_whitespace();
+            let name = parts.next().unwrap();
+            let extra: Vec<String> = parts.map(String::from).collect();
+            let vs = apply_sets(&s, &extra)?;
+            let vl = LensCorrection::for_photo(&src.meta, &vs.optics.lens_override);
+            let img = export::render_image(&gpu, &mut r, &src, &vs, output.clone(), None, vl.as_ref(), o.long_edge);
+            export::save(&dir.join(name), &img, &o, &output, &src.meta)?;
+            eprintln!("{name}: {}x{}", img.w, img.h);
+        }
+        return Ok(());
+    }
     let img = export::render_image(&gpu, &mut r, &src, &s, output.clone(), None, lens.as_ref(), o.long_edge);
     let t3 = t0.elapsed();
     export::save(&out, &img, &o, &output, &src.meta)?;
@@ -59,9 +91,41 @@ fn cli_render(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Applies `path.to.field=value` overrides (value parsed as JSON, else as a string).
+fn apply_sets(s: &Settings, sets: &[String]) -> Result<Settings> {
+    let mut v = serde_json::to_value(s)?;
+    for kv in sets {
+        let (path, val) = kv.split_once('=').context("--set expects path=value")?;
+        let val: serde_json::Value =
+            serde_json::from_str(val).unwrap_or_else(|_| serde_json::Value::String(val.to_string()));
+        let ptr = format!("/{}", path.replace('.', "/"));
+        match v.pointer_mut(&ptr) {
+            Some(slot) => *slot = val,
+            None => {
+                // Allow appending to arrays (e.g. hsl.0 or masks.0) and new keys.
+                let (parent, key) = ptr.rsplit_once('/').unwrap();
+                let p = v.pointer_mut(parent).with_context(|| format!("no setting {path}"))?;
+                match p {
+                    serde_json::Value::Array(a) if key.parse::<usize>().ok() == Some(a.len()) => a.push(val),
+                    serde_json::Value::Object(m) => {
+                        m.insert(key.to_string(), val);
+                    }
+                    _ => bail!("no setting {path}"),
+                }
+            }
+        }
+    }
+    Ok(serde_json::from_value(v)?)
+}
+
 fn main() -> Result<()> {
     env_logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("settings") {
+        // Default settings as JSON: the field names accepted by --set.
+        println!("{}", serde_json::to_string_pretty(&Settings::default())?);
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("render") {
         return cli_render(&args[1..]);
     }
