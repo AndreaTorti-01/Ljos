@@ -1,3 +1,9 @@
+pub mod auto;
 pub mod color;
+pub mod film;
+pub mod gpu;
+pub mod lens;
 pub mod raw;
+pub mod render;
 pub mod settings;
+pub mod tone;

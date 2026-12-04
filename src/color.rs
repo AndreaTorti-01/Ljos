@@ -429,3 +429,19 @@ mod tests {
         assert!((v - 0.4614).abs() < 3e-3, "{v}");
     }
 }
+
+/// Linear ProPhoto (D50) -> linear sRGB primaries (D65), Bradford adapted.
+pub fn prophoto_to_lsrgb() -> Mat3 {
+    let srgb = rgb_to_xyz([0.64, 0.33], [0.30, 0.60], [0.15, 0.06], D65_XY);
+    mul(&inverse(&srgb), &mul(&bradford(D50_XY, D65_XY), &prophoto_to_xyz()))
+}
+
+#[cfg(test)]
+mod print_consts {
+    #[test]
+    fn print() {
+        let m = super::prophoto_to_lsrgb();
+        let i = super::inverse(&m);
+        println!("PP->sRGB {:?}\nsRGB->PP {:?}\nluma {:?}", m, i, super::prophoto_luma());
+    }
+}
