@@ -419,13 +419,34 @@ pub fn output_size(src: &Source, s: &Settings, scale: f32) -> (u32, u32) {
 }
 
 /// Affine (2x3) mapping oriented px -> sensor px for `turns` clockwise quarter turns.
-fn orient_affine(turns: u8, sw: f32, sh: f32) -> [[f32; 3]; 2] {
+pub fn orient_affine(turns: u8, sw: f32, sh: f32) -> [[f32; 3]; 2] {
     match turns % 4 {
         1 => [[0.0, 1.0, 0.0], [-1.0, 0.0, sh]],
         2 => [[-1.0, 0.0, sw], [0.0, -1.0, sh]],
         3 => [[0.0, -1.0, sw], [1.0, 0.0, 0.0]],
         _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
     }
+}
+
+/// Applies a 2x3 affine.
+pub fn apply_affine(a: &[[f32; 3]; 2], p: [f32; 2]) -> [f32; 2] {
+    [a[0][0] * p[0] + a[0][1] * p[1] + a[0][2], a[1][0] * p[0] + a[1][1] * p[1] + a[1][2]]
+}
+
+/// Inverse of a 2x3 affine.
+pub fn invert_affine(a: &[[f32; 3]; 2]) -> [[f32; 3]; 2] {
+    let det = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    let (i00, i01, i10, i11) = (a[1][1] / det, -a[0][1] / det, -a[1][0] / det, a[0][0] / det);
+    [
+        [i00, i01, -(i00 * a[0][2] + i01 * a[1][2])],
+        [i10, i11, -(i10 * a[0][2] + i11 * a[1][2])],
+    ]
+}
+
+/// Oriented px -> sensor px (ignoring lens distortion), for the eyedropper.
+pub fn ori_to_sensor(src: &Source, s: &Settings, p: [f32; 2]) -> [f32; 2] {
+    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.w as f32, src.h as f32);
+    apply_affine(&b, p)
 }
 
 /// Affine (2x3) mapping work px -> oriented px.

@@ -129,5 +129,8 @@ fn main() -> Result<()> {
     if args.first().map(String::as_str) == Some("render") {
         return cli_render(&args[1..]);
     }
-    usage()
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        usage();
+    }
+    ljos::app::run(args.into_iter().map(PathBuf::from).collect())
 }

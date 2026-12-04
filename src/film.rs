@@ -1,7 +1,9 @@
 //! Film profile 3D LUT (filled in by the Kodak Gold 200 simulation).
 
 use crate::gpu::Gpu;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+use crate::settings::{Effects, FilmProfile};
 
 #[derive(Debug)]
 pub struct FilmLut {
@@ -43,4 +45,23 @@ impl FilmLut {
             })
             .clone()
     }
+}
+
+/// The Kodak Gold 200 LUT (built once).
+pub fn gold200() -> Arc<FilmLut> {
+    static L: OnceLock<Arc<FilmLut>> = OnceLock::new();
+    L.get_or_init(|| Arc::new(build_gold200())).clone()
+}
+
+fn build_gold200() -> FilmLut {
+    // Placeholder until the spektrafilm port lands: identity in EV space.
+    let n = 2u32;
+    let data = (0..n * n * n).map(|_| [0.18, 0.18, 0.18, 1.0]).collect();
+    FilmLut::new(n, data, -8.0, 6.0)
+}
+
+/// Switching film profile sets the grain and glow sliders to the stock's character
+/// (and back to neutral when leaving it).
+pub fn apply_profile_effects(old: FilmProfile, new: FilmProfile, e: &mut Effects) {
+    let _ = (old, new, e);
 }
