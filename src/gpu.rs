@@ -93,13 +93,7 @@ impl Gpu {
                 | wgpu::TextureUsages::STORAGE_BINDING
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::COPY_DST,
-            // Display output is written as unorm (storage) and shown through an sRGB view,
-            // so the encoded bytes pass through egui unchanged.
-            view_formats: if format == wgpu::TextureFormat::Rgba8Unorm {
-                &[wgpu::TextureFormat::Rgba8UnormSrgb]
-            } else {
-                &[]
-            },
+            view_formats: &[],
         })
     }
 

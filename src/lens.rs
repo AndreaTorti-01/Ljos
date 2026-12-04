@@ -68,6 +68,17 @@ pub struct Lens {
     pub calibrations: Vec<Calibration>,
 }
 
+impl Lens {
+    /// "Maker Model", without repeating the maker when the model already starts with it.
+    pub fn display_name(&self) -> String {
+        if self.model.to_lowercase().starts_with(&self.maker.to_lowercase()) {
+            self.model.clone()
+        } else {
+            format!("{} {}", self.maker, self.model)
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Database {
     pub cameras: Vec<Camera>,

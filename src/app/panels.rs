@@ -105,15 +105,26 @@ fn basic(app: &mut LjosApp, ui: &mut egui::Ui) {
         };
         let (t0, ti0) = (t0.round(), ti0.round());
         let (mut t, mut tint) = (t0, ti0);
+        // Double-clicking either label goes back to the as-shot white balance.
+        let mut reset = false;
         let r1 = ui
             .horizontal(|ui| {
-                ui.add_sized([96.0, 18.0], egui::Label::new("Temperature"));
+                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Temperature").sense(egui::Sense::click()));
+                reset |= lab.on_hover_text("Double-click to reset").double_clicked();
                 ui.add(egui::Slider::new(&mut t, 2000.0..=50000.0).logarithmic(true).suffix(" K").max_decimals(0))
             })
             .inner;
-        let r2 = slider(ui, "Tint", &mut tint, -150.0..=150.0, 0.0);
-        // Sliders may re-round the value on their own; only real moves switch to Custom.
-        if (r1.changed() || r2.changed()) && ((t - t0).abs() >= 1.0 || (tint - ti0).abs() >= 1.0) {
+        let r2 = ui
+            .horizontal(|ui| {
+                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Tint").sense(egui::Sense::click()));
+                reset |= lab.on_hover_text("Double-click to reset").double_clicked();
+                ui.add(egui::Slider::new(&mut tint, -150.0..=150.0).clamping(egui::SliderClamping::Always))
+            })
+            .inner;
+        if reset {
+            app.settings.basic.wb_mode = WbMode::AsShot;
+        } else if (r1.changed() || r2.changed()) && ((t - t0).abs() >= 1.0 || (tint - ti0).abs() >= 1.0) {
+            // Sliders may re-round the value on their own; only real moves switch to Custom.
             let b = &mut app.settings.basic;
             b.wb_mode = WbMode::Custom;
             b.temperature = t.round();
@@ -156,7 +167,7 @@ fn basic(app: &mut LjosApp, ui: &mut egui::Ui) {
 fn hsl(app: &mut LjosApp, ui: &mut egui::Ui) {
     header("HSL points", false).show(ui, |ui| {
         ui.horizontal(|ui| {
-            if ui.add_enabled(app.settings.hsl.len() < MAX_HSL_POINTS, egui::Button::new("➕ Add point")).clicked() {
+            if ui.add_enabled(app.settings.hsl.len() < MAX_HSL_POINTS, egui::Button::new("+ Add point")).clicked() {
                 app.settings.hsl.push(HslPoint::default());
             }
             if ui.add_enabled(!app.settings.hsl.is_empty(), egui::Button::new("Remove all")).clicked() {
@@ -179,10 +190,10 @@ fn hsl(app: &mut LjosApp, ui: &mut egui::Ui) {
                     ui.painter().rect_filled(r, 3.0, sw);
                     ui.checkbox(&mut p.enabled, format!("Point {}", i + 1));
                     let showing = app.hsl_overlay == Some(i);
-                    if ui.selectable_label(showing, "👁").on_hover_text("Show the affected area").clicked() {
+                    if ui.selectable_label(showing, "Show").on_hover_text("Show the affected area").clicked() {
                         app.hsl_overlay = if showing { None } else { Some(i) };
                     }
-                    if ui.button("🗑").on_hover_text("Remove point").clicked() {
+                    if ui.button("×").on_hover_text("Remove point").clicked() {
                         remove = Some(i);
                     }
                 })
@@ -261,12 +272,12 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
             };
             ui.horizontal(|ui| {
                 ui.label("Lens");
-                egui::ComboBox::from_id_salt("lens").width(230.0).selected_text(&current).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("lens").width(230.0).height(320.0).selected_text(&current).show_ui(ui, |ui| {
                     if ui.selectable_label(o.lens_override.is_empty(), "Automatic (from EXIF)").clicked() {
                         o.lens_override.clear();
                     }
                     for (_, l) in crate::lens::lens_candidates(&src.meta, cam).into_iter().take(40) {
-                        let name = format!("{} {}", l.maker, l.model);
+                        let name = l.display_name();
                         if ui.selectable_label(o.lens_override == l.model, &name).clicked() {
                             o.lens_override = l.model.clone();
                         }
@@ -369,18 +380,21 @@ fn geometry_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
     header("Crop & rotate", false).show(ui, |ui| {
         ui.horizontal(|ui| {
             let on = app.tool == Tool::Crop;
-            if ui.selectable_label(on, "✂ Crop tool (C)").clicked() {
+            if ui.selectable_label(on, "Crop tool (C)").clicked() {
                 app.tool = if on { Tool::None } else { Tool::Crop };
             }
-            if ui.button("⟲").on_hover_text("Rotate left").clicked() {
-                rotate_quarter(&mut app.settings, false, ow, oh);
-            }
-            if ui.button("⟳").on_hover_text("Rotate right").clicked() {
-                rotate_quarter(&mut app.settings, true, ow, oh);
-            }
-            if ui.button("Reset").clicked() {
+            if ui.button("Reset crop").clicked() {
                 let q = app.settings.geometry.quarter_turns;
                 app.settings.geometry = crate::settings::Geometry { quarter_turns: q, ..Default::default() };
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Rotate 90°");
+            if ui.button("Left").clicked() {
+                rotate_quarter(&mut app.settings, false, ow, oh);
+            }
+            if ui.button("Right").clicked() {
+                rotate_quarter(&mut app.settings, true, ow, oh);
             }
         });
         let g = &mut app.settings.geometry;
@@ -433,7 +447,7 @@ fn masks(app: &mut LjosApp, ui: &mut egui::Ui) {
         let size = (g.crop_w * ow as f32).min(g.crop_h * oh as f32) / long;
         ui.horizontal(|ui| {
             let can = app.settings.masks.len() < MAX_MASKS;
-            if ui.add_enabled(can, egui::Button::new("➕ Radial")).clicked() {
+            if ui.add_enabled(can, egui::Button::new("+ Radial")).clicked() {
                 let n = app.settings.masks.len() + 1;
                 app.settings.masks.push(Mask {
                     name: format!("Radial {n}"),
@@ -442,7 +456,7 @@ fn masks(app: &mut LjosApp, ui: &mut egui::Ui) {
                 });
                 app.selected_mask = Some(app.settings.masks.len() - 1);
             }
-            if ui.add_enabled(can, egui::Button::new("➕ Linear")).clicked() {
+            if ui.add_enabled(can, egui::Button::new("+ Linear")).clicked() {
                 let n = app.settings.masks.len() + 1;
                 let top = cy - g.crop_h * oh as f32 / long * 0.5;
                 app.settings.masks.push(Mask {
@@ -463,7 +477,7 @@ fn masks(app: &mut LjosApp, ui: &mut egui::Ui) {
                 if ui.selectable_label(sel, &m.name).clicked() {
                     app.selected_mask = if sel { None } else { Some(i) };
                 }
-                if ui.small_button("🗑").clicked() {
+                if ui.small_button("×").on_hover_text("Remove mask").clicked() {
                     remove = Some(i);
                 }
             });
@@ -489,7 +503,10 @@ fn masks(app: &mut LjosApp, ui: &mut egui::Ui) {
             slider(ui, "Temperature", &mut a.temperature, -100.0..=100.0, 0.0);
             slider(ui, "Tint", &mut a.tint, -100.0..=100.0, 0.0);
             ui.horizontal(|ui| {
-                ui.add_sized([96.0, 18.0], egui::Label::new("Exposure"));
+                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Exposure").sense(egui::Sense::click()));
+                if lab.on_hover_text("Double-click to reset").double_clicked() {
+                    a.exposure = 0.0;
+                }
                 ui.add(egui::Slider::new(&mut a.exposure, -4.0..=4.0).step_by(0.01));
             });
             slider(ui, "Contrast", &mut a.contrast, -100.0..=100.0, 0.0);
@@ -552,7 +569,7 @@ fn export_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
                 e.folder = d;
                 changed = true;
             }
-            if !e.folder.as_os_str().is_empty() && ui.small_button("✖").clicked() {
+            if !e.folder.as_os_str().is_empty() && ui.small_button("×").clicked() {
                 e.folder = Default::default();
                 changed = true;
             }

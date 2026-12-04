@@ -481,8 +481,8 @@ impl LjosApp {
         let mut enc = self.gpu.encoder();
         let out = self.renderer.render(&self.gpu, &mut enc, &src, &rs, &opts, self.lens.as_ref());
         self.gpu.queue.submit([enc.finish()]);
+        // egui composites in gamma space: it wants the already encoded values as is.
         let view = out.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
             usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
             ..Default::default()
         });
@@ -713,7 +713,7 @@ impl LjosApp {
     #[allow(clippy::too_many_arguments)]
     fn crop_overlay(
         &mut self,
-        _ui: &mut egui::Ui,
+        ui: &mut egui::Ui,
         resp: &egui::Response,
         painter: &egui::Painter,
         img: Rect,
@@ -721,6 +721,9 @@ impl LjosApp {
         oh: f32,
         pointer: Option<Pos2>,
     ) {
+        // What a drag grabs is decided where the button went down, not where the drag
+        // was recognized (that can be far away on a slow frame).
+        let origin = ui.input(|i| i.pointer.press_origin());
         let g = self.settings.geometry.clone();
         let corners = geometry::corners(&g, ow, oh).map(|p| self.ori_to_screen(img, p));
         // Dim outside the crop.
@@ -749,25 +752,32 @@ impl LjosApp {
         let hpos = |hx: i32, hy: i32| -> [f32; 2] {
             geometry::from_local(&g, ow, oh, [hx as f32 * g.crop_w * ow * 0.5, hy as f32 * g.crop_h * oh * 0.5])
         };
-        let mut hover = None;
+        let mut grabbed = None;
+        let mut best = 14.0f32;
         for &(hx, hy) in &handles {
             let sp = self.ori_to_screen(img, hpos(hx, hy));
-            let near = pointer.is_some_and(|p| p.distance(sp) < 12.0);
-            if near {
-                hover = Some((hx, hy));
+            let active = match &self.drag {
+                Some(Drag::CropHandle { hx: ax, hy: ay, .. }) => (*ax, *ay) == (hx, hy),
+                _ => self.drag.is_none() && pointer.is_some_and(|p| p.distance(sp) < 14.0),
+            };
+            if let Some(d) = origin.map(|p| p.distance(sp))
+                && d < best
+            {
+                best = d;
+                grabbed = Some((hx, hy));
             }
-            widgets::handle(painter, sp, near);
+            widgets::handle(painter, sp, active);
         }
         let px_per_ori = img.width() / ow;
         if resp.drag_started()
-            && let Some(pos) = resp.interact_pointer_pos()
+            && let Some(pos) = origin.or(resp.interact_pointer_pos())
             && let Some(o) = self.screen_to_ori(img, pos)
         {
             let inside = {
                 let l = geometry::to_local(&g, ow, oh, o);
                 l[0].abs() <= g.crop_w * ow * 0.5 && l[1].abs() <= g.crop_h * oh * 0.5
             };
-            self.drag = Some(if let Some((hx, hy)) = hover {
+            self.drag = Some(if let Some((hx, hy)) = grabbed {
                 Drag::CropHandle { hx, hy, base: g.clone() }
             } else if inside {
                 Drag::CropMove { base: g.clone(), start: o }
@@ -831,9 +841,11 @@ impl LjosApp {
             }
             MaskShape::Linear { x0, y0, x1, y1 } => {
                 let (a, b) = (to_s(*x0, *y0), to_s(*x1, *y1));
-                let d = (b - a).normalized().rot90() * 2000.0;
-                painter.line_segment([a - d, a + d], line);
-                painter.line_segment([b - d, b + d], Stroke::new(1.0, Color32::from_white_alpha(150)));
+                let d = (b - a).normalized().rot90() * 4000.0;
+                // Guide lines span the photo only.
+                let pc = painter.with_clip_rect(img.intersect(painter.clip_rect()));
+                pc.line_segment([a - d, a + d], line);
+                pc.line_segment([b - d, b + d], Stroke::new(1.0, Color32::from_white_alpha(150)));
                 painter.line_segment([a, b], Stroke::new(1.0, Color32::from_white_alpha(150)));
                 pts.push((0, a.lerp(b, 0.5)));
                 pts.push((1, a));
@@ -849,10 +861,12 @@ impl LjosApp {
             }
             widgets::handle(painter, *p, near);
         }
-        let _ = ui;
+        // Grab by where the button went down (the drag is recognized a few px later).
+        let origin = ui.input(|i| i.pointer.press_origin());
+        let grabbed = origin.and_then(|q| pts.iter().find(|(_, p)| q.distance(*p) < 14.0).map(|(h, _)| *h));
         if resp.drag_started()
-            && let Some(h) = hover
-            && let Some(pos) = resp.interact_pointer_pos()
+            && let Some(h) = grabbed
+            && let Some(pos) = origin
             && let Some(o) = self.screen_to_ori(img, pos)
         {
             self.drag = Some(Drag::Mask { idx, handle: h, base: shape.clone(), start: [o[0] / long, o[1] / long] });
@@ -1083,7 +1097,7 @@ impl eframe::App for LjosApp {
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
         egui::Panel::bottom("filmstrip").resizable(true).default_size(110.0).size_range(70.0..=260.0).show(ui, |ui| self.filmstrip(ui));
         egui::Panel::right("edit").resizable(true).default_size(340.0).min_size(300.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| panels::edit_panels(self, ui));
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| panels::edit_panels(self, ui));
         });
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui, frame));
     }
