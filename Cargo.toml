@@ -1,0 +1,27 @@
+[package]
+name = "ljos"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+egui-wgpu = "0.38"
+wgpu = "30"
+rawler = "0.8"
+moxcms = "0.9"
+mozjpeg = "0.10"
+rfd = "0.18"
+quick-xml = "0.42"
+tiff = "0.11"
+png = "0.18"
+rayon = "1.12"
+half = { version = "2.7", features = ["bytemuck"] }
+bytemuck = { version = "1.25", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+pollster = "0.4"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+kamadak-exif = "0.6"
+flate2 = "1"

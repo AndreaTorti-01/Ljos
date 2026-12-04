@@ -1,0 +1,280 @@
+//! Raw file decoding (via `rawler`) into a compact, GPU-ready representation.
+
+use anyhow::{Context, Result, anyhow, bail};
+use rawler::RawImage;
+use rawler::decoders::{Orientation, RawDecodeParams};
+use rawler::imgop::xyz::Illuminant;
+use rawler::rawimage::{RawImageData, RawPhotometricInterpretation};
+use rawler::rawsource::RawSource;
+use std::path::Path;
+
+/// File extensions treated as raw photos.
+pub const RAW_EXTENSIONS: &[&str] = &[
+    "nef", "nrw", "dng", "cr2", "cr3", "crw", "arw", "srf", "sr2", "raf", "orf", "rw2", "pef", "srw", "erf", "kdc",
+    "dcr", "mos", "mef", "mrw", "3fr", "iiq", "x3f",
+];
+
+pub fn is_raw_path(p: &Path) -> bool {
+    p.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| RAW_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+        .unwrap_or(false)
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PhotoMeta {
+    pub make: String,
+    pub model: String,
+    pub lens: String,
+    pub focal_length: Option<f32>,
+    pub fnumber: Option<f32>,
+    pub exposure_time: Option<(u32, u32)>,
+    pub iso: Option<u32>,
+    pub date_time: Option<String>,
+    pub focus_distance: Option<f32>,
+    pub lens_focal_range: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RawLayout {
+    /// 2x2 Bayer CFA; pattern[row*2+col] is 0=R, 1=G, 2=B for the cropped image origin.
+    Bayer([u8; 4]),
+    /// Three samples per pixel (linear DNG etc.)
+    Rgb,
+}
+
+/// A decoded raw image, cropped to its default crop area.
+pub struct RawData {
+    pub width: u32,
+    pub height: u32,
+    pub layout: RawLayout,
+    pub data: Vec<u16>,
+    /// Black/white levels per 2x2 CFA position (relative to the cropped origin).
+    pub black: [f32; 4],
+    pub white: [f32; 4],
+    /// As-shot white balance multipliers (camera RGB, green = 1).
+    pub wb_as_shot: [f32; 3],
+    /// XYZ -> camera matrices (DNG ColorMatrix convention) with their illuminant temperature.
+    pub color_matrices: Vec<(f32, [[f32; 3]; 3])>,
+    /// Clockwise quarter turns needed to display upright.
+    pub orientation_turns: u8,
+    pub meta: PhotoMeta,
+}
+
+impl RawData {
+    pub fn megapixels(&self) -> f32 {
+        (self.width as f32 * self.height as f32) / 1.0e6
+    }
+}
+
+fn illuminant_temperature(i: Illuminant) -> Option<f32> {
+    use Illuminant::*;
+    Some(match i {
+        A | Tungsten => 2850.0,
+        IsoStudioTungsten => 3200.0,
+        D50 => 5000.0,
+        D55 | Daylight | FineWeather | Flash | B => 5500.0,
+        D65 | CloudyWeather => 6500.0,
+        D75 | Shade => 7500.0,
+        DaylightFluorescent => 6430.0,
+        DaylightWhiteFluorescent => 5000.0,
+        CoolWhiteFluorescent | Fluorescent => 4150.0,
+        WhiteFluorescent => 3450.0,
+        C => 6770.0,
+        _ => return None,
+    })
+}
+
+fn orientation_turns(o: Orientation) -> u8 {
+    match o {
+        Orientation::Rotate90 | Orientation::Transpose => 1,
+        Orientation::Rotate180 | Orientation::VerticalFlip => 2,
+        Orientation::Rotate270 | Orientation::Transverse => 3,
+        _ => 0,
+    }
+}
+
+fn rat(r: &rawler::formats::tiff::value::Rational) -> Option<f32> {
+    if r.d == 0 { None } else { Some(r.n as f32 / r.d as f32) }
+}
+
+pub fn read_meta(path: &Path) -> Result<PhotoMeta> {
+    let src = RawSource::new(path).with_context(|| format!("opening {}", path.display()))?;
+    let dec = rawler::get_decoder(&src).map_err(|e| anyhow!("{e:?}"))?;
+    let md = dec.raw_metadata(&src, &RawDecodeParams::default()).map_err(|e| anyhow!("{e:?}"))?;
+    Ok(meta_from(&md))
+}
+
+fn meta_from(md: &rawler::decoders::RawMetadata) -> PhotoMeta {
+    let ex = &md.exif;
+    let lens_name = md
+        .lens
+        .as_ref()
+        .map(|l| l.lens_name.clone())
+        .or_else(|| ex.lens_model.clone())
+        .unwrap_or_default();
+    PhotoMeta {
+        make: md.make.clone(),
+        model: md.model.clone(),
+        lens: lens_name.trim().to_string(),
+        focal_length: ex.focal_length.as_ref().and_then(rat),
+        fnumber: ex.fnumber.as_ref().and_then(rat),
+        exposure_time: ex.exposure_time.as_ref().map(|r| (r.n, r.d)),
+        iso: ex.iso_speed_ratings.map(|v| v as u32).or(ex.iso_speed),
+        date_time: ex.date_time_original.clone(),
+        focus_distance: ex.subject_distance.as_ref().and_then(rat),
+        lens_focal_range: md
+            .lens
+            .as_ref()
+            .and_then(|l| Some((rat(&l.focal_range[0])?, rat(&l.focal_range[1])?)))
+            .or_else(|| {
+                ex.lens_spec.as_ref().and_then(|s| Some((rat(&s[0])?, rat(&s[1])?)))
+            }),
+    }
+}
+
+/// Decodes the raw pixel data. This is the slow part (≈0.2–1 s for 24 MP).
+pub fn decode(path: &Path) -> Result<RawData> {
+    let src = RawSource::new(path).with_context(|| format!("opening {}", path.display()))?;
+    let params = RawDecodeParams::default();
+    let dec = rawler::get_decoder(&src).map_err(|e| anyhow!("unsupported file: {e:?}"))?;
+    let img: RawImage = dec.raw_image(&src, &params, false).map_err(|e| anyhow!("decode failed: {e:?}"))?;
+    let md = dec.raw_metadata(&src, &params).ok();
+    let mut meta = md.as_ref().map(meta_from).unwrap_or_default();
+    if meta.make.is_empty() {
+        meta.make = img.clean_make.clone();
+        meta.model = img.clean_model.clone();
+    }
+
+    let full_w = img.width;
+    let full_h = img.height;
+    let crop = img
+        .crop_area
+        .or(img.active_area)
+        .map(|r| (r.p.x, r.p.y, r.d.w, r.d.h))
+        .unwrap_or((0, 0, full_w, full_h));
+    let (cx, cy, cw, ch) = crop;
+    if cx + cw > full_w || cy + ch > full_h || cw < 16 || ch < 16 {
+        bail!("invalid crop area");
+    }
+
+    let cpp = img.cpp;
+    let layout = match &img.photometric {
+        RawPhotometricInterpretation::Cfa(cfg) => {
+            if cpp != 1 || cfg.cfa.width != 2 || cfg.cfa.height != 2 || !cfg.cfa.is_rgb() {
+                bail!("only RGB Bayer sensors are supported (got CFA {})", cfg.cfa.name);
+            }
+            let mut pat = [0u8; 4];
+            for r in 0..2 {
+                for c in 0..2 {
+                    pat[r * 2 + c] = cfg.cfa.color_at(cy + r, cx + c) as u8;
+                }
+            }
+            RawLayout::Bayer(pat)
+        }
+        RawPhotometricInterpretation::LinearRaw if cpp == 3 => RawLayout::Rgb,
+        other => bail!("unsupported photometric interpretation {other:?}"),
+    };
+
+    let src_pixels: Vec<u16> = match &img.data {
+        RawImageData::Integer(v) => {
+            let mut out = Vec::with_capacity(cw * ch * cpp);
+            for y in cy..cy + ch {
+                let row = &v[(y * full_w + cx) * cpp..(y * full_w + cx + cw) * cpp];
+                out.extend_from_slice(row);
+            }
+            out
+        }
+        RawImageData::Float(v) => {
+            let mut out = Vec::with_capacity(cw * ch * cpp);
+            for y in cy..cy + ch {
+                let row = &v[(y * full_w + cx) * cpp..(y * full_w + cx + cw) * cpp];
+                out.extend(row.iter().map(|f| (f.clamp(0.0, 1.0) * 65535.0) as u16));
+            }
+            out
+        }
+    };
+    let is_float = matches!(img.data, RawImageData::Float(_));
+
+    // Black and white levels, re-indexed to the cropped origin.
+    let bl = img.blacklevel.as_bayer_array();
+    let wl = img.whitelevel.as_bayer_array();
+    let mut black = [0f32; 4];
+    let mut white = [0f32; 4];
+    for r in 0..2 {
+        for c in 0..2 {
+            let src_i = ((cy + r) % 2) * 2 + (cx + c) % 2;
+            black[r * 2 + c] = if is_float { 0.0 } else { bl[src_i] };
+            white[r * 2 + c] = if is_float { 65535.0 } else { wl[src_i] };
+        }
+    }
+    if matches!(layout, RawLayout::Rgb) {
+        black = [bl[0], bl[1 % bl.len()], bl[2 % bl.len()], 0.0];
+        white = [wl[0], wl[1 % wl.len()], wl[2 % wl.len()], 1.0];
+        if is_float {
+            black = [0.0; 4];
+            white = [65535.0; 4];
+        }
+    }
+
+    let mut wb = [img.wb_coeffs[0], img.wb_coeffs[1], img.wb_coeffs[2]];
+    if wb.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        wb = [2.0, 1.0, 1.5];
+    }
+    let g = wb[1];
+    wb = [wb[0] / g, 1.0, wb[2] / g];
+
+    let mut color_matrices = Vec::new();
+    for (illu, m) in img.color_matrix.iter() {
+        if m.len() < 9 {
+            continue;
+        }
+        if let Some(t) = illuminant_temperature(*illu) {
+            let mm = [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]];
+            color_matrices.push((t, mm));
+        }
+    }
+    color_matrices.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if color_matrices.is_empty() {
+        // Fall back to the deprecated single matrix.
+        let m = img.xyz_to_cam;
+        if m[0][0] != 0.0 {
+            color_matrices.push((6500.0, [m[0], m[1], m[2]]));
+        } else {
+            bail!("no color matrix for camera {} {}", img.clean_make, img.clean_model);
+        }
+    }
+
+    Ok(RawData {
+        width: cw as u32,
+        height: ch as u32,
+        layout,
+        data: src_pixels,
+        black,
+        white,
+        wb_as_shot: wb,
+        color_matrices,
+        orientation_turns: orientation_turns(img.orientation),
+        meta,
+    })
+}
+
+/// Returns the embedded preview (or thumbnail) image, downscaled to fit `max_side`.
+pub fn embedded_preview(path: &Path, max_side: u32) -> Result<image::RgbImage> {
+    let src = RawSource::new(path)?;
+    let dec = rawler::get_decoder(&src).map_err(|e| anyhow!("{e:?}"))?;
+    let params = RawDecodeParams::default();
+    let img = match dec.preview_image(&src, &params) {
+        Ok(Some(i)) => i,
+        _ => match dec.thumbnail_image(&src, &params) {
+            Ok(Some(i)) => i,
+            _ => return Err(anyhow!("no embedded preview")),
+        },
+    };
+    let img = if img.width().max(img.height()) > max_side {
+        img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    Ok(img.to_rgb8())
+}

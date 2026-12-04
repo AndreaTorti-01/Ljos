@@ -1,0 +1,269 @@
+//! Edit settings for one photo. Units follow Camera Raw conventions where one exists
+//! (sliders -100..100, exposure in EV, temperature in Kelvin).
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WbMode {
+    #[default]
+    AsShot,
+    Auto,
+    Custom,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Basic {
+    pub wb_mode: WbMode,
+    pub temperature: f32, // Kelvin
+    pub tint: f32,        // -150..150
+    pub exposure: f32,    // EV -5..5
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub whites: f32,
+    pub blacks: f32,
+    pub texture: f32,
+    pub clarity: f32,
+    pub dehaze: f32,
+}
+
+impl Default for Basic {
+    fn default() -> Self {
+        Self {
+            wb_mode: WbMode::AsShot,
+            temperature: 5500.0,
+            tint: 0.0,
+            exposure: 0.0,
+            contrast: 0.0,
+            highlights: 0.0,
+            shadows: 0.0,
+            whites: 0.0,
+            blacks: 0.0,
+            texture: 0.0,
+            clarity: 0.0,
+            dehaze: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Detail {
+    pub sharpen_amount: f32,  // 0..150
+    pub sharpen_radius: f32,  // 0.5..3.0 px
+    pub sharpen_detail: f32,  // 0..100
+    pub sharpen_masking: f32, // 0..100
+    pub nr_luma: f32,         // 0..100
+    pub nr_luma_detail: f32,  // 0..100
+    pub nr_chroma: f32,       // 0..100
+    pub nr_chroma_detail: f32,
+}
+
+impl Default for Detail {
+    fn default() -> Self {
+        Self {
+            sharpen_amount: 40.0,
+            sharpen_radius: 1.0,
+            sharpen_detail: 25.0,
+            sharpen_masking: 0.0,
+            nr_luma: 0.0,
+            nr_luma_detail: 50.0,
+            nr_chroma: 25.0,
+            nr_chroma_detail: 50.0,
+        }
+    }
+}
+
+/// One control point of the HSL tool. Center and widths live in an OkLCh-derived
+/// hue / saturation / lightness space (hue in degrees, s and l in 0..1).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HslPoint {
+    pub enabled: bool,
+    pub hue: f32,
+    pub sat: f32,
+    pub lum: f32,
+    pub q_hue: f32, // degrees (gaussian sigma)
+    pub q_sat: f32,
+    pub q_lum: f32,
+    pub d_hue: f32, // degrees -60..60
+    pub d_sat: f32, // -100..100
+    pub d_lum: f32, // -100..100
+}
+
+impl Default for HslPoint {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hue: 30.0,
+            sat: 0.4,
+            lum: 0.6,
+            q_hue: 20.0,
+            q_sat: 0.25,
+            q_lum: 0.3,
+            d_hue: 0.0,
+            d_sat: 0.0,
+            d_lum: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Wheel {
+    pub hue: f32, // degrees
+    pub sat: f32, // 0..100
+    pub lum: f32, // -100..100
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ColorGrading {
+    pub shadows: Wheel,
+    pub midtones: Wheel,
+    pub highlights: Wheel,
+    pub blending: f32, // 0..100
+    pub balance: f32,  // -100..100
+}
+
+impl Default for ColorGrading {
+    fn default() -> Self {
+        Self {
+            shadows: Wheel::default(),
+            midtones: Wheel::default(),
+            highlights: Wheel::default(),
+            blending: 50.0,
+            balance: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Optics {
+    pub enable_profile: bool,
+    /// Lensfun lens model; empty = automatic from EXIF.
+    pub lens_override: String,
+    pub distortion: f32, // 0..200 (percent of profile)
+    pub vignetting: f32, // 0..200
+    pub remove_ca: bool,
+}
+
+impl Default for Optics {
+    fn default() -> Self {
+        Self {
+            enable_profile: true,
+            lens_override: String::new(),
+            distortion: 100.0,
+            vignetting: 100.0,
+            remove_ca: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Effects {
+    pub vignette_amount: f32,    // -100..100
+    pub vignette_midpoint: f32,  // 0..100
+    pub vignette_roundness: f32, // -100..100
+    pub vignette_feather: f32,   // 0..100
+    pub vignette_highlights: f32, // 0..100
+    pub grain_amount: f32,       // 0..100
+    pub grain_size: f32,         // 0..100
+    pub grain_roughness: f32,    // 0..100
+    pub glow_amount: f32,        // 0..100
+    pub glow_size: f32,          // 0..100
+    pub glow_threshold: f32,     // 0..100
+    pub glow_warmth: f32,        // 0..100 (halation tint)
+}
+
+impl Default for Effects {
+    fn default() -> Self {
+        Self {
+            vignette_amount: 0.0,
+            vignette_midpoint: 50.0,
+            vignette_roundness: 0.0,
+            vignette_feather: 50.0,
+            vignette_highlights: 0.0,
+            grain_amount: 0.0,
+            grain_size: 25.0,
+            grain_roughness: 50.0,
+            glow_amount: 0.0,
+            glow_size: 50.0,
+            glow_threshold: 60.0,
+            glow_warmth: 30.0,
+        }
+    }
+}
+
+/// Crop and straighten. The crop is a rectangle, rotated by `angle`, inside the
+/// *oriented* image (after the 90° rotations). Center/size are normalized to the
+/// oriented image's width and height.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Geometry {
+    /// Extra quarter turns clockwise applied on top of the camera orientation (0..3).
+    pub quarter_turns: u8,
+    pub angle: f32, // degrees, -45..45
+    pub crop_cx: f32,
+    pub crop_cy: f32,
+    pub crop_w: f32,
+    pub crop_h: f32,
+    /// Aspect constraint (w/h) used by the crop tool; 0 = free.
+    pub aspect: f32,
+}
+
+impl Default for Geometry {
+    fn default() -> Self {
+        Self {
+            quarter_turns: 0,
+            angle: 0.0,
+            crop_cx: 0.5,
+            crop_cy: 0.5,
+            crop_w: 1.0,
+            crop_h: 1.0,
+            aspect: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MaskShape {
+    /// Ellipse. Coordinates normalized by the oriented image's long side.
+    Radial { cx: f32, cy: f32, rx: f32, ry: f32, angle: f32, feather: f32, invert: bool },
+    /// Linear gradient: fully applied at (x0,y0), fading to zero at (x1,y1).
+    Linear { x0: f32, y0: f32, x1: f32, y1: f32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct LocalAdjust {
+    pub temperature: f32, // -100..100
+    pub tint: f32,
+    pub exposure: f32, // EV
+    pub contrast: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+    pub whites: f32,
+    pub blacks: f32,
+    pub texture: f32,
+    pub clarity: f32,
+    pub dehaze: f32,
+    pub saturation: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Mask {
+    pub name: String,
+    pub enabled: bool,
+    pub shape: MaskShape,
+    pub adjust: LocalAdjust,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+pub struct Settings {
+    pub basic: Basic,
+    pub detail: Detail,
+    pub hsl: Vec<HslPoint>,
+    pub grading: ColorGrading,
+    pub optics: Optics,
+    pub effects: Effects,
+    pub geometry: Geometry,
+    pub masks: Vec<Mask>,
+}
+
+pub const MAX_MASKS: usize = 16;
+pub const MAX_HSL_POINTS: usize = 16;
