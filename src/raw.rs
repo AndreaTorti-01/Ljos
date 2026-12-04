@@ -259,11 +259,12 @@ pub fn decode(path: &Path) -> Result<RawData> {
     })
 }
 
-/// Returns the embedded preview (or thumbnail) image, downscaled to fit `max_side`.
+/// Returns the embedded preview (or thumbnail) image, upright, downscaled to fit `max_side`.
 pub fn embedded_preview(path: &Path, max_side: u32) -> Result<image::RgbImage> {
     let src = RawSource::new(path)?;
     let dec = rawler::get_decoder(&src).map_err(|e| anyhow!("{e:?}"))?;
     let params = RawDecodeParams::default();
+    let orientation = dec.raw_metadata(&src, &params).ok().and_then(|m| m.exif.orientation).unwrap_or(1);
     let img = match dec.preview_image(&src, &params) {
         Ok(Some(i)) => i,
         _ => match dec.thumbnail_image(&src, &params) {
@@ -275,6 +276,12 @@ pub fn embedded_preview(path: &Path, max_side: u32) -> Result<image::RgbImage> {
         img.resize(max_side, max_side, image::imageops::FilterType::Triangle)
     } else {
         img
+    };
+    let img = match orientation {
+        3 => img.rotate180(),
+        6 => img.rotate90(),
+        8 => img.rotate270(),
+        _ => img,
     };
     Ok(img.to_rgb8())
 }

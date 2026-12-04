@@ -412,8 +412,9 @@ impl RenderOpts {
 /// Size of the rendered (cropped) image at a scale.
 pub fn output_size(src: &Source, s: &Settings, scale: f32) -> (u32, u32) {
     let (ow, oh) = src.oriented_size(s.geometry.quarter_turns);
-    let w = (s.geometry.crop_w * ow as f32 * scale).round().max(1.0) as u32;
-    let h = (s.geometry.crop_h * oh as f32 * scale).round().max(1.0) as u32;
+    let g = crate::geometry::effective(&s.geometry, ow as f32, oh as f32);
+    let w = (g.crop_w * ow as f32 * scale).round().max(1.0) as u32;
+    let h = (g.crop_h * oh as f32 * scale).round().max(1.0) as u32;
     (w, h)
 }
 
@@ -429,8 +430,8 @@ fn orient_affine(turns: u8, sw: f32, sh: f32) -> [[f32; 3]; 2] {
 
 /// Affine (2x3) mapping work px -> oriented px.
 pub fn out_to_ori_affine(src: &Source, s: &Settings, ww: u32, wh: u32) -> [[f32; 3]; 2] {
-    let g = &s.geometry;
-    let (ow, oh) = src.oriented_size(g.quarter_turns);
+    let (ow, oh) = src.oriented_size(s.geometry.quarter_turns);
+    let g = &crate::geometry::effective(&s.geometry, ow as f32, oh as f32);
     let cw = g.crop_w * ow as f32;
     let chh = g.crop_h * oh as f32;
     let sx = cw / ww as f32;

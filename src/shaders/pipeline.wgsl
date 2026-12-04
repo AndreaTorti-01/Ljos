@@ -505,7 +505,7 @@ fn tone(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ab = gf_coef(t_aux4, p, PP.i.w);
         let dark = clamp(ab.x * I0 + ab.y, 0.0, 1.0);
         if (dh > 0.0) {
-            let t = max(1.0 - dh * 0.95 * dark, 0.12);
+            let t = max(1.0 - dh * 0.75 * dark, 0.3);
             rgb = max((rgb - air) / t + air, vec3<f32>(0.0));
         } else {
             let h = -dh * 0.6 * (0.3 + 0.7 * dark);
@@ -524,8 +524,8 @@ fn tone(@builtin(global_invocation_id) gid: vec3<u32>) {
     let wl = clamp(loc.a1.x, -1.0, 1.0);
     let bl = clamp(loc.a1.y, -1.0, 1.0);
     var shift = 0.0;
-    shift += sh * 1.7 * (1.0 - smoothstep(-4.0, 1.0, x)) * smoothstep(-11.0, -6.0, x);
-    shift += hl * 1.4 * smoothstep(-1.0, 2.0, x);
+    shift += sh * 2.0 * (1.0 - smoothstep(-4.0, 1.0, x)) * smoothstep(-11.0, -6.0, x);
+    shift += hl * 1.6 * smoothstep(-1.0, 2.0, x);
     shift += wl * 0.8 * smoothstep(0.5, 2.5, x);
     shift += bl * 0.8 * (1.0 - smoothstep(-6.0, -2.0, x));
     var L = I + ev + shift;
@@ -614,8 +614,9 @@ fn color(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Color grading wheels.
     let bal = P.grade_x.y;
     let f = 0.04 + 0.3 * P.grade_x.x;
-    let a1 = 0.33 + 0.2 * bal;
-    let a2 = 0.70 + 0.2 * bal;
+    // Positive balance favors the highlights wheel (thresholds move down).
+    let a1 = 0.33 - 0.2 * bal;
+    let a2 = 0.70 - 0.2 * bal;
     let Lp = lab.x;
     let ws = 1.0 - smoothstep(a1 - f, a1 + f, Lp);
     let wh = smoothstep(a2 - f, a2 + f, Lp);
@@ -776,7 +777,9 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
             let protect = P.vignette2.x * smoothstep(0.3, 1.0, pow(y, 1.0 / 2.2));
             rgb *= 1.0 + va * v * (1.0 - protect);
         } else {
-            rgb = mix(rgb, vec3<f32>(1.0), va * v);
+            // Lighten in a perceptual domain so +100 is strong but not opaque white.
+            let q = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+            rgb = pow(mix(q, vec3<f32>(1.0), 0.45 * va * v), vec3<f32>(2.2));
         }
     }
 
