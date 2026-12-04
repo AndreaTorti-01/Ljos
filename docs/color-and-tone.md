@@ -1,0 +1,68 @@
+# Color and tone
+
+## Working space: the "reference point"
+
+Every edit operates on **scene-linear ProPhoto RGB (D50)**, which is what Lightroom uses
+internally. The camera's DNG-style color matrices, read by rawler, map raw RGB into it.
+This is the camera-independent reference the owner asked for: tools never see camera RGB.
+
+- **Camera matrices** (`color.rs`, `CameraColor`). The two calibration illuminants are
+  interpolated in inverse temperature, as the DNG SDK does it, and Bradford adapts the
+  result to D50.
+- **White balance** uses DNG SDK temperature/tint semantics: the Robertson table and
+  `TINT_SCALE = -3000`. That makes the Temperature/Tint numbers comparable to Lightroom's.
+  - Modes: As Shot (from the raw's pre-multipliers), Auto (from the proxy image), and
+    Custom.
+  - The picker samples a neutral from the proxy, inverts it to xy, and converts that to
+    temperature/tint.
+  - `wb_split` (render.rs) turns a white xy into per-channel gains plus a matrix. The gains
+    run before a *neutral* highlight clip at the first channel to saturate, so clipped
+    highlights stay neutral.
+  - `xy_to_neutral` clamps components to ≥ 0.02. White points outside the camera gamut
+    (2000 K with a strong tint) used to flip the gains.
+- **Output** (`OutputTransform`): the ProPhoto → destination matrix comes from moxcms
+  profiles (sRGB, Display P3, Adobe RGB, ProPhoto, or a monitor ICC for display). Encoding
+  uses a 4096-entry inverse-TRC LUT, and a gamut fit desaturates out-of-gamut colors. The
+  ICC profile is embedded on export.
+
+## Tone
+
+- **Default curve** (`tone.rs`, `data/acr3_tone_curve.txt`). This is the Adobe DNG SDK
+  "ACR3" default tone curve, 1025 samples, linear in and out, taken via RawTherapee's
+  dcp.cc (GPLv3).
+  - Camera-metered middle grey sits at about **0.095** linear and comes out near display
+    0.18. ACR3 maps 0.18 to 0.388.
+  - Above 0.6 there's a soft shoulder: `a + (1−a)(1−exp(−(x−a)/(1−a)))`.
+  - The curve is applied hue-preserving, as in the DNG SDK's "RGBTone": the curve acts on
+    the max and min channels, and the middle channel is interpolated.
+- **Global sliders** (curve, `tone::Curve`):
+  - Blacks: ±1.5 EV weighted by `1 − smoothstep(−6, −2, e)`.
+  - Whites: ±1.2 EV weighted by `smoothstep(0, 2.5, e)`. `e` is EV relative to grey.
+  - Contrast: a power S-curve around display grey in the gamma-2.2 domain.
+- **Local sliders** (tone pass in pipeline.wgsl). These shift EV on a guided-filter base
+  layer of log luminance, so edges don't halo.
+  - Shadows: ×2.0 EV window on the dark side.
+  - Highlights: ×1.6 EV above about −1 EV.
+  - Mask whites/blacks: ×0.8.
+  - Clarity: mid-scale, midtone weighted.
+  - Texture: fine scale.
+  - Dehaze: dark-channel prior with an estimated airlight, transmission floor 0.3.
+- **Auto** (`auto.rs`) works on proxy luminance after white balance.
+  - Exposure brings the log-average to 0.095 (75% of the way, clamped to −3…+3.5 EV).
+  - Contrast follows the p10–p90 dynamic range.
+  - Highlights, shadows, whites and blacks come from percentiles.
+- **Color grading.** OkLab wheels for shadows, midtones and highlights, with Blending and
+  Balance. Thresholds: `a1 = 0.33 − 0.2·bal`, `a2 = 0.70 − 0.2·bal`.
+- **HSL points.** Gaussians in an OkLab-derived h/s/l space: center ± q per axis, then
+  Δhue/Δsat/Δlum. The list starts empty.
+- **Post-crop vignette.** Lightroom-like: amount, midpoint, roundness, feather, highlights.
+  The positive amount is applied in the gamma domain.
+
+## Calibration constants worth knowing
+
+| Constant | Where | Meaning |
+|---|---|---|
+| 0.095 | auto.rs, film.rs | metered grey in linear camera/ProPhoto data |
+| `LOG2_GREY` = log2(0.18) | pipeline.wgsl | EV reference for local tone, film LUT, glow threshold |
+| `tone::X0..X1` (−16.47..5.53) | tone.rs | log2 domain of the 1024-entry tone LUT |
+| −3000 | color.rs | DNG tint scale |

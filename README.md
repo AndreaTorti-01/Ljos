@@ -13,6 +13,9 @@ ljos settings                       # default settings as JSON
 Keys: ←/→ previous/next photo, X mark rejected, Z fit/100 %, C crop tool, Esc leave tool.
 Rejected photos are moved (with their sidecar) into a `Rejected` subfolder, never deleted.
 
+Developer documentation: [CLAUDE.md](CLAUDE.md) and [docs/](docs/) (architecture, color and
+tone, the film profile, testing, status).
+
 ## Third-party data and code
 
 - **spektrafilm** by Andrea Volpato (GPLv3; profile data CC BY-SA 4.0): the Kodak Gold 200

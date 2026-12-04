@@ -691,8 +691,9 @@ fn sharpen(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // ---------------------------------------------------------------------------
-// 7. Glow: bright-pass + dual-filter blur pyramid.
-//    glow_bright: t_src (work) -> half res. PP.a = (threshold, knee)
+// 7. Glow / halation source: half-res bright pass, optional 2x downsamples, three
+//    gaussian bounces accumulated (applied in scene-linear light by the tone pass).
+//    glow_bright: t_src (scene-linear work image) -> half res, weighted by glow_weight().
 
 // Glow source: scene-linear light weighted by a soft threshold in EV (none at 0).
 fn glow_weight(c: vec3<f32>) -> f32 {
