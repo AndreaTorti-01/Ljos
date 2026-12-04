@@ -254,7 +254,9 @@ impl CameraColor {
     pub fn xy_to_neutral(&self, xy: [f64; 2]) -> Vec3 {
         let n = mulv(&self.color_matrix(xy), &xy_to_xyz(xy));
         let m = n[0].max(n[1]).max(n[2]).max(1e-9);
-        [n[0] / m, n[1] / m, n[2] / m]
+        // White points far outside the camera's gamut (very low temperature with a strong
+        // tint) give non-positive components; keep gains finite and positive.
+        [(n[0] / m).max(0.02), (n[1] / m).max(0.02), (n[2] / m).max(0.02)]
     }
 
     /// Inverse of `xy_to_neutral` (iterative, as in the DNG SDK).

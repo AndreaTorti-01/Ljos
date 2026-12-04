@@ -56,7 +56,7 @@ impl ThumbWorkers {
                                 g = q.1.wait(g).unwrap();
                             }
                         };
-                        let image = raw::embedded_preview(&path, THUMB_SIZE).ok().map(|img| {
+                        let image = crate::catch(|| raw::embedded_preview(&path, THUMB_SIZE)).ok().map(|img| {
                             eframe::egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw())
                         });
                         if tx.send(Thumb { path, image }).is_err() {
@@ -121,32 +121,46 @@ pub fn photo_for(path: PathBuf) -> Photo {
     }
 }
 
-/// Free destination name inside `dir` for `name`.
+/// Free destination name inside `dir` for `name` (and for its sidecar).
 fn free_name(dir: &Path, name: &str) -> PathBuf {
+    let free = |p: &PathBuf| !p.exists() && !xmp::sidecar_path(p).exists();
     let p = dir.join(name);
-    if !p.exists() {
+    if free(&p) {
         return p;
     }
     let (stem, ext) = match name.rsplit_once('.') {
         Some((s, e)) => (s.to_string(), format!(".{e}")),
         None => (name.to_string(), String::new()),
     };
-    (1..).map(|i| dir.join(format!("{stem}-{i}{ext}"))).find(|p| !p.exists()).unwrap()
+    (1..).map(|i| dir.join(format!("{stem}-{i}{ext}"))).find(free).unwrap()
 }
 
 /// Moves a raw file and its sidecar into `<folder>/Rejected/`. Returns the new raw path.
+/// A photo already inside a `Rejected` folder stays where it is. Nothing is deleted:
+/// the sidecar moves first, and back again if the raw cannot follow.
 pub fn move_to_rejected(path: &Path) -> Result<PathBuf> {
-    let dir = path.parent().context("no parent folder")?.join(REJECTED_DIR);
+    let parent = path.parent().context("no parent folder")?;
+    if parent.file_name().is_some_and(|n| n == REJECTED_DIR) {
+        return Ok(path.to_path_buf());
+    }
+    let dir = parent.join(REJECTED_DIR);
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
     let dest = free_name(&dir, &name);
-    std::fs::rename(path, &dest).with_context(|| format!("moving {}", path.display()))?;
     let sc = xmp::sidecar_path(path);
-    if sc.exists() {
-        let dsc = xmp::sidecar_path(&dest);
-        if let Err(e) = std::fs::rename(&sc, &dsc) {
-            log::warn!("moving sidecar {}: {e}", sc.display());
+    let dsc = xmp::sidecar_path(&dest);
+    let moved_sc = if sc.exists() {
+        anyhow::ensure!(!dsc.exists(), "{} already exists", dsc.display());
+        std::fs::rename(&sc, &dsc).with_context(|| format!("moving {}", sc.display()))?;
+        true
+    } else {
+        false
+    };
+    if let Err(e) = std::fs::rename(path, &dest) {
+        if moved_sc {
+            let _ = std::fs::rename(&dsc, &sc);
         }
+        return Err(e).with_context(|| format!("moving {}", path.display()));
     }
     Ok(dest)
 }

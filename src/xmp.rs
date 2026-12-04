@@ -169,13 +169,32 @@ fn settings_from_crs(a: &BTreeMap<String, String>) -> Settings {
     s
 }
 
-fn is_managed(key: &str) -> bool {
-    key.starts_with("crs:")
-        || key.starts_with("ljos:")
-        || key == "xmlns:crs"
-        || key == "xmlns:ljos"
-        || key == "xmp:ModifyDate"
-        || key == "xmp:MetadataDate"
+/// What a write replaces: with settings, our own fields (only the `crs:` keys we write,
+/// so Lightroom settings we don't model survive) and the dates; without, nothing but
+/// the rating.
+struct Managed {
+    settings: bool,
+    crs: Vec<String>,
+}
+
+impl Managed {
+    fn new(s: Option<&Settings>) -> Self {
+        Self { settings: s.is_some(), crs: s.map(|s| crs_fields(s).into_iter().map(|(k, _)| format!("crs:{k}")).collect()).unwrap_or_default() }
+    }
+
+    fn attr(&self, key: &str) -> bool {
+        self.settings
+            && (key.starts_with("ljos:")
+                || key == "xmlns:crs"
+                || key == "xmlns:ljos"
+                || key == "xmp:ModifyDate"
+                || key == "xmp:MetadataDate"
+                || self.crs.iter().any(|k| k == key))
+    }
+
+    fn element(&self, name: &str) -> bool {
+        self.settings && (name.starts_with("ljos:") || self.crs.iter().any(|k| k == name))
+    }
 }
 
 /// All attributes of an element as (key, unescaped value).
@@ -206,7 +225,11 @@ pub struct Sidecar {
 
 pub fn read_sidecar(raw: &Path) -> Result<Sidecar> {
     let p = sidecar_path(raw);
-    let Ok(doc) = std::fs::read_to_string(&p) else { return Ok(Sidecar::default()) };
+    let doc = match std::fs::read_to_string(&p) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sidecar::default()),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
+    };
     let all = description_attrs(&doc)?;
     Ok(Sidecar { settings: settings_from_attrs(&all)?, rating: all.get("xmp:Rating").and_then(|v| v.trim().parse().ok()) })
 }
@@ -260,20 +283,21 @@ fn now_iso() -> String {
 }
 
 /// Attribute text for our managed fields, each on its own line.
-fn managed_attrs(s: &Settings, rating: Option<i32>, indent: &str) -> Result<String> {
-    let json = serde_json::to_string(s)?;
-    let now = now_iso();
+fn managed_attrs(s: Option<&Settings>, rating: Option<i32>, indent: &str) -> Result<String> {
     let mut out = String::new();
     let mut push = |k: &str, v: &str| {
         out.push_str(&format!("\n{indent}{k}=\"{}\"", esc(v)));
     };
+    if let Some(r) = rating {
+        push("xmp:Rating", &r.to_string());
+    }
+    let Some(s) = s else { return Ok(out) };
+    let json = serde_json::to_string(s)?;
+    let now = now_iso();
     push("xmlns:crs", NS_CRS);
     push("xmlns:ljos", NS_LJOS);
     push("xmp:ModifyDate", &now);
     push("xmp:MetadataDate", &now);
-    if let Some(r) = rating {
-        push("xmp:Rating", &r.to_string());
-    }
     for (k, v) in crs_fields(s) {
         push(&format!("crs:{k}"), &v);
     }
@@ -288,7 +312,7 @@ fn managed_attrs(s: &Settings, rating: Option<i32>, indent: &str) -> Result<Stri
     Ok(out)
 }
 
-fn fresh(s: &Settings, rating: Option<i32>) -> Result<String> {
+fn fresh(s: Option<&Settings>, rating: Option<i32>) -> Result<String> {
     Ok(format!(
         "<?xpacket begin=\"\u{feff}\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n\
 <x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"Ljos {}\">\n \
@@ -302,13 +326,13 @@ fn fresh(s: &Settings, rating: Option<i32>) -> Result<String> {
 }
 
 /// Rebuilds a start tag keeping unmanaged attributes verbatim (raw, still escaped).
-fn rebuild_tag(e: &BytesStart, extra: &str, empty: bool, rating: bool) -> String {
+fn rebuild_tag(e: &BytesStart, extra: &str, empty: bool, rating: bool, m: &Managed) -> String {
     let name = e.name().as_ref().to_string();
     let mut t = format!("<{name}");
     let mut has_xmp_ns = false;
     for a in e.attributes().flatten() {
         let k = a.key.as_ref().to_string();
-        if is_managed(&k) || (rating && k == "xmp:Rating") {
+        if m.attr(&k) || (rating && k == "xmp:Rating") {
             continue;
         }
         has_xmp_ns |= k == "xmlns:xmp";
@@ -325,7 +349,8 @@ fn rebuild_tag(e: &BytesStart, extra: &str, empty: bool, rating: bool) -> String
 }
 
 /// Splices our fields into an existing sidecar.
-fn merge(doc: &str, s: &Settings, rating: Option<i32>) -> Result<String> {
+fn merge(doc: &str, s: Option<&Settings>, rating: Option<i32>) -> Result<String> {
+    let m = Managed::new(s);
     let mut r = Reader::from_str(doc);
     let mut out = String::with_capacity(doc.len() + 4096);
     let mut last = 0usize;
@@ -345,15 +370,13 @@ fn merge(doc: &str, s: &Settings, rating: Option<i32>) -> Result<String> {
                     if name == "rdf:Description" {
                         let extra = if done { String::new() } else { managed_attrs(s, rating, "    ")? };
                         out.push_str(&doc[last..p0]);
-                        out.push_str(&rebuild_tag(&e, &extra, empty, rating.is_some()));
+                        out.push_str(&rebuild_tag(&e, &extra, empty, rating.is_some(), &m));
                         last = p1;
                         done = true;
                         if !empty {
                             desc_depth = Some(depth);
                         }
-                    } else if desc_depth == Some(depth.wrapping_sub(1))
-                        && (name.starts_with("crs:") || name.starts_with("ljos:"))
-                    {
+                    } else if desc_depth == Some(depth.wrapping_sub(1)) && m.element(&name) {
                         // Managed child element: drop it (with its leading whitespace).
                         let start = doc[..p0].trim_end().len();
                         out.push_str(&doc[last..start]);
@@ -384,10 +407,8 @@ fn merge(doc: &str, s: &Settings, rating: Option<i32>) -> Result<String> {
             _ => {}
         }
     }
-    if !done {
-        // Not an XMP packet we understand: replace it.
-        return fresh(s, rating);
-    }
+    // Never replace a sidecar we don't understand: it may hold someone else's work.
+    anyhow::ensure!(done, "no rdf:Description in the existing sidecar; leaving it untouched");
     out.push_str(&doc[last..]);
     Ok(out)
 }
@@ -395,10 +416,23 @@ fn merge(doc: &str, s: &Settings, rating: Option<i32>) -> Result<String> {
 /// Writes (or updates) the sidecar of a raw file, atomically. `rating` replaces
 /// xmp:Rating when given; otherwise an existing rating is kept.
 pub fn write(raw: &Path, s: &Settings, rating: Option<i32>) -> Result<()> {
+    write_impl(raw, Some(s), rating)
+}
+
+/// Sets only xmp:Rating, leaving every other field of an existing sidecar as it is.
+pub fn write_rating(raw: &Path, rating: i32) -> Result<()> {
+    write_impl(raw, None, Some(rating))
+}
+
+fn write_impl(raw: &Path, s: Option<&Settings>, rating: Option<i32>) -> Result<()> {
     let p = sidecar_path(raw);
-    let doc = match std::fs::read_to_string(&p) {
-        Ok(old) => merge(&old, s, rating)?,
-        Err(_) => fresh(s, rating)?,
+    let doc = match std::fs::read(&p) {
+        Ok(bytes) => {
+            let old = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8; leaving it untouched", p.display()))?;
+            merge(&old, s, rating).with_context(|| format!("updating {}", p.display()))?
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fresh(s, rating)?,
+        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
     };
     crate::export::write_atomic(&p, doc.as_bytes())
 }
@@ -426,7 +460,7 @@ mod tests {
     #[test]
     fn roundtrip_fresh() {
         let s = sample();
-        let doc = fresh(&s, Some(-1)).unwrap();
+        let doc = fresh(Some(&s), Some(-1)).unwrap();
         assert!(doc.contains("xmp:Rating=\"-1\""));
         assert!(doc.contains("crs:Exposure2012=\"+0.65\""), "{doc}");
         assert_eq!(parse(&doc).unwrap().unwrap(), s);
@@ -461,18 +495,26 @@ mod tests {
         assert_eq!(imported.basic.exposure, 1.2);
         assert_eq!(imported.basic.contrast, -10.0);
         let s = sample();
-        let out = merge(lr, &s, None).unwrap();
+        let out = merge(lr, Some(&s), None).unwrap();
         assert!(out.contains("xmp:Rating=\"3\""));
         assert!(out.contains("<rdf:li>holiday</rdf:li>"));
-        assert!(!out.contains("ToneCurvePV2012"));
+        // Lightroom settings we don't model are kept.
+        assert!(out.contains("ToneCurvePV2012"));
         assert!(!out.contains("+1.20"));
         assert_eq!(out.matches("xmlns:crs").count(), 1);
         assert_eq!(parse(&out).unwrap().unwrap(), s);
         // Idempotent apart from timestamps.
-        let again = merge(&out, &s, None).unwrap();
-        let rej = merge(&out, &s, Some(-1)).unwrap();
+        let again = merge(&out, Some(&s), None).unwrap();
+        let rej = merge(&out, Some(&s), Some(-1)).unwrap();
         assert!(rej.contains("xmp:Rating=\"-1\"") && !rej.contains("xmp:Rating=\"3\""));
         assert_eq!(parse(&again).unwrap().unwrap(), s);
         assert_eq!(again.len(), out.len());
+        // A rating-only write touches nothing else.
+        let r = merge(lr, None, Some(-1)).unwrap();
+        assert!(r.contains("xmp:Rating=\"-1\"") && !r.contains("xmp:Rating=\"3\""));
+        assert!(r.contains("crs:Exposure2012=\"+1.20\"") && r.contains("ToneCurvePV2012") && r.contains("holiday"));
+        assert!(!r.contains("ljos:"));
+        // Something we don't understand is left alone.
+        assert!(merge("<foo/>", Some(&s), None).is_err());
     }
 }

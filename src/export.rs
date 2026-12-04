@@ -66,9 +66,23 @@ pub struct Image16 {
 }
 
 impl Image16 {
+    /// 8-bit with a triangular-PDF dither of ±1 LSB, so smooth gradients don't band.
     pub fn to_rgb8(&self) -> Vec<u8> {
-        // Round with an ordered dither already applied in 16-bit; plain rounding here.
-        self.px.iter().map(|&v| ((v as u32 * 255 + 32767) / 65535) as u8).collect()
+        let mut st = 0x9E37_79B9u32;
+        let mut rnd = move || {
+            // xorshift32
+            st ^= st << 13;
+            st ^= st >> 17;
+            st ^= st << 5;
+            (st >> 8) as f32 / (1u32 << 24) as f32
+        };
+        self.px
+            .iter()
+            .map(|&v| {
+                let x = v as f32 * (255.0 / 65535.0) + (rnd() - rnd());
+                x.round().clamp(0.0, 255.0) as u8
+            })
+            .collect()
     }
 }
 
@@ -82,7 +96,8 @@ pub fn render_image(
     film: Option<Arc<crate::film::FilmLut>>,
     lens: Option<&LensCorrection>,
     long_edge: u32,
-) -> Image16 {
+) -> Result<Image16> {
+    let errors0 = gpu.errors.load(std::sync::atomic::Ordering::SeqCst);
     let (fw, fh) = crate::render::output_size(src, s, 1.0);
     let long = fw.max(fh);
     let scale = if long_edge == 0 || long_edge >= long { 1.0 } else { long_edge as f32 / long as f32 };
@@ -92,13 +107,17 @@ pub fn render_image(
     gpu.submit_wait(enc);
     let bytes = gpu.read_texture(&out.texture, 8);
     renderer.pool.clear();
+    anyhow::ensure!(
+        gpu.errors.load(std::sync::atomic::Ordering::SeqCst) == errors0,
+        "the GPU reported an error while rendering (out of memory?)"
+    );
     let mut px = Vec::with_capacity((out.w * out.h * 3) as usize);
     for p in bytes.chunks_exact(8) {
         for c in 0..3 {
             px.push(u16::from_le_bytes([p[2 * c], p[2 * c + 1]]));
         }
     }
-    Image16 { w: out.w, h: out.h, px }
+    Ok(Image16 { w: out.w, h: out.h, px })
 }
 
 fn ascii(tag: Tag, s: &str) -> Field {

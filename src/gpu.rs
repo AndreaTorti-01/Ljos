@@ -34,6 +34,9 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
     pub k: Arc<Kernels>,
     pub max_tex: u32,
+    /// Count of GPU errors so far (validation, out of memory). Renders compare it
+    /// before and after instead of letting wgpu's default handler panic.
+    pub errors: Arc<std::sync::atomic::AtomicU64>,
 }
 
 /// Limits/features Ljos asks for: the adapter's own maxima (large images).
@@ -63,7 +66,13 @@ impl Gpu {
     pub fn from_device(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self> {
         let k = Arc::new(Kernels::new(&device)?);
         let max_tex = device.limits().max_texture_dimension_2d;
-        Ok(Self { device, queue, k, max_tex })
+        let errors = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let e2 = errors.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            log::error!("GPU error: {e}");
+            e2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+        Ok(Self { device, queue, k, max_tex, errors })
     }
 
     /// Headless device (CLI, tests).

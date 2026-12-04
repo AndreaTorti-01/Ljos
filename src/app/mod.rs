@@ -149,6 +149,8 @@ pub struct LjosApp {
     pub tool: Tool,
     drag: Option<Drag>,
     angle_base: Option<Geometry>,
+    /// The current sidecar could not be read: do not overwrite it.
+    sidecar_locked: bool,
     pub selected_mask: Option<usize>,
     pub show_mask_overlay: bool,
     pub hsl_overlay: Option<usize>,
@@ -177,8 +179,7 @@ impl LjosApp {
                 .name("loader".into())
                 .spawn(move || {
                     for path in jobs {
-                        let result = crate::raw::decode(&path)
-                            .and_then(|r| render::load_source(&gpu, &r))
+                        let result = crate::catch(|| crate::raw::decode(&path).and_then(|r| render::load_source(&gpu, &r)))
                             .map_err(|e| format!("{e:#}"));
                         if done_tx.send(Loaded { path, result }).is_err() {
                             return;
@@ -215,6 +216,7 @@ impl LjosApp {
             tool: Tool::None,
             drag: None,
             angle_base: None,
+            sidecar_locked: false,
             selected_mask: None,
             show_mask_overlay: false,
             hsl_overlay: None,
@@ -277,7 +279,18 @@ impl LjosApp {
         self.save_now();
         self.current = Some(i);
         let path = self.photos[i].path.clone();
-        self.settings = xmp::read(&path).ok().flatten().unwrap_or_default();
+        // A sidecar we cannot read (corrupt, or from a newer version) is never overwritten.
+        self.settings = match xmp::read(&path) {
+            Ok(s) => {
+                self.sidecar_locked = false;
+                s.unwrap_or_default()
+            }
+            Err(e) => {
+                self.sidecar_locked = true;
+                self.status = format!("Sidecar not readable, edits will not be saved: {e:#}");
+                Default::default()
+            }
+        };
         self.saved = self.settings.clone();
         self.selected_mask = None;
         self.hsl_overlay = None;
@@ -351,7 +364,7 @@ impl LjosApp {
 
     fn save_now(&mut self) {
         let Some(p) = self.current_photo() else { return };
-        if self.settings != self.saved {
+        if self.settings != self.saved && !self.sidecar_locked {
             let path = p.path.clone();
             match xmp::write(&path, &self.settings, None) {
                 Ok(()) => {
@@ -367,15 +380,11 @@ impl LjosApp {
 
     pub fn toggle_reject(&mut self, i: usize) {
         let Some(p) = self.photos.get_mut(i) else { return };
-        p.rejected = !p.rejected;
-        let rating = if p.rejected { -1 } else { 0 };
-        let path = p.path.clone();
-        let s = if Some(i) == self.current { self.settings.clone() } else { xmp::read(&path).ok().flatten().unwrap_or_default() };
-        if let Err(e) = xmp::write(&path, &s, Some(rating)) {
-            self.status = format!("Saving sidecar: {e:#}");
-        }
-        if Some(i) == self.current {
-            self.saved = s;
+        // Only xmp:Rating changes (-1 = rejected, as Lightroom writes it).
+        let rating = if p.rejected { 0 } else { -1 };
+        match xmp::write_rating(&p.path, rating) {
+            Ok(()) => p.rejected = !p.rejected,
+            Err(e) => self.status = format!("Saving sidecar: {e:#}"),
         }
     }
 
@@ -1041,15 +1050,16 @@ impl LjosApp {
             let output = Arc::new(OutputTransform::standard(opts.space));
             for p in paths {
                 if c2.load(Ordering::Relaxed) {
-                    d2.store(total, Ordering::Relaxed);
                     break;
                 }
-                if let Err(e) = export_one(&gpu, &mut renderer, &p, &opts, &output, film.clone()) {
+                if let Err(e) = crate::catch(|| export_one(&gpu, &mut renderer, &p, &opts, &output, film.clone())) {
                     let _ = etx.send(format!("{}: {e:#}", p.display()));
                 }
                 d2.fetch_add(1, Ordering::Relaxed);
                 ctx.request_repaint();
             }
+            d2.store(total, Ordering::Relaxed);
+            ctx.request_repaint();
         });
         self.export_job = Some(ExportJob { total, done, cancel, errors: erx });
     }
@@ -1073,7 +1083,7 @@ fn export_one(gpu: &Gpu, r: &mut Renderer, path: &Path, o: &ExportOptions, outpu
         crate::settings::FilmProfile::None => None,
         _ => Some(film.unwrap_or_else(crate::film::gold200)),
     };
-    let img = export::render_image(gpu, r, &src, &s, output.clone(), film, lens.as_ref(), o.long_edge);
+    let img = export::render_image(gpu, r, &src, &s, output.clone(), film, lens.as_ref(), o.long_edge)?;
     let out = export::output_path(path, o);
     if let Some(d) = out.parent() {
         std::fs::create_dir_all(d)?;

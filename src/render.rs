@@ -207,6 +207,14 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
     for ch in raw.data.chunks(2) {
         packed.push(ch[0] as u32 | ((*ch.get(1).unwrap_or(&0) as u32) << 16));
     }
+    let lim = gpu.device.limits();
+    let need = (packed.len() * 4) as u64;
+    anyhow::ensure!(
+        need <= lim.max_storage_buffer_binding_size as u64 && need <= lim.max_buffer_size,
+        "raw data ({} MB) exceeds this GPU's buffer limit ({} MB)",
+        need >> 20,
+        (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) >> 20
+    );
     let raw_buf = gpu.storage(&packed, wgpu::BufferUsages::empty());
     let pre = raw.wb_as_shot;
     let mut dp = DemParams {
@@ -274,8 +282,8 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
     );
     gpu.submit_wait(enc);
     let bytes = gpu.read_texture(&proxy_tex, 8);
-    let halfs: &[half::f16] = bytemuck::cast_slice(&bytes);
-    let px = halfs.chunks_exact(4).map(|c| [c[0].to_f32(), c[1].to_f32(), c[2].to_f32()]).collect();
+    let f16 = |c: &[u8], i: usize| half::f16::from_le_bytes([c[2 * i], c[2 * i + 1]]).to_f32();
+    let px = bytes.chunks_exact(8).map(|c| [f16(c, 0), f16(c, 1), f16(c, 2)]).collect();
     let proxy = Proxy { w: pw, h: ph, px };
 
     let camera = CameraColor::new(&raw.color_matrices, raw.wb_as_shot);
@@ -350,7 +358,7 @@ fn measure_noise(gpu: &Gpu, src: &Source) -> [[f32; 2]; NOISE_LEVELS] {
     enc.copy_buffer_to_buffer(&hist, 0, &rb, 0, rb.size());
     gpu.submit_wait(enc);
     let data = gpu.read_buffer(&rb);
-    let hist: &[u32] = bytemuck::cast_slice(&data);
+    let hist: Vec<u32> = data.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
     let mut out = [[0.0f32; 2]; NOISE_LEVELS];
     for (l, o) in out.iter_mut().enumerate() {
         for c in 0..2 {
@@ -610,12 +618,16 @@ fn hsl_gpu(s: &Settings) -> Vec<GpuHsl> {
 
 /// Cache of working textures, re-created when their size changes.
 #[derive(Default)]
+/// Intermediate textures reused between renders. Entries a render did not use are
+/// released at its end, so turning a feature off or zooming out frees GPU memory.
 pub struct TexPool {
     map: HashMap<String, (wgpu::Texture, wgpu::TextureView)>,
+    used: std::collections::HashSet<String>,
 }
 
 impl TexPool {
     pub fn get(&mut self, gpu: &Gpu, name: &str, w: u32, h: u32, f: F) -> (wgpu::Texture, wgpu::TextureView) {
+        self.used.insert(name.to_string());
         if let Some((t, v)) = self.map.get(name)
             && t.width() == w
             && t.height() == h
@@ -630,6 +642,12 @@ impl TexPool {
     }
     pub fn clear(&mut self) {
         self.map.clear();
+        self.used.clear();
+    }
+
+    fn release_unused(&mut self) {
+        let used = std::mem::take(&mut self.used);
+        self.map.retain(|k, _| used.contains(k));
     }
 }
 
@@ -918,6 +936,7 @@ impl Renderer {
         let mut fb = base().buf(12, &p).view(3, &cur.1);
         fb = if o.target == Target::Display { fb.view(13, &out_v) } else { fb.view(14, &out_v) };
         gpu.dispatch(enc, kernel, &fb, ww, wh);
+        self.pool.release_unused();
         RenderOutput { texture: out, view: out_v, w: ww, h: wh }
     }
 }

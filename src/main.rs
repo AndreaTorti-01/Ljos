@@ -69,13 +69,13 @@ fn cli_render(args: &[String]) -> Result<()> {
             let extra: Vec<String> = parts.map(String::from).collect();
             let vs = apply_sets(&s, &extra)?;
             let vl = LensCorrection::for_photo(&src.meta, &vs.optics.lens_override);
-            let img = export::render_image(&gpu, &mut r, &src, &vs, output.clone(), None, vl.as_ref(), o.long_edge);
+            let img = export::render_image(&gpu, &mut r, &src, &vs, output.clone(), film_for(&vs), vl.as_ref(), o.long_edge)?;
             export::save(&dir.join(name), &img, &o, &output, &src.meta)?;
             eprintln!("{name}: {}x{}", img.w, img.h);
         }
         return Ok(());
     }
-    let img = export::render_image(&gpu, &mut r, &src, &s, output.clone(), None, lens.as_ref(), o.long_edge);
+    let img = export::render_image(&gpu, &mut r, &src, &s, output.clone(), film_for(&s), lens.as_ref(), o.long_edge)?;
     let t3 = t0.elapsed();
     export::save(&out, &img, &o, &output, &src.meta)?;
     eprintln!(
@@ -133,4 +133,11 @@ fn main() -> Result<()> {
         usage();
     }
     ljos::app::run(args.into_iter().map(PathBuf::from).collect())
+}
+
+fn film_for(s: &ljos::settings::Settings) -> Option<Arc<ljos::film::FilmLut>> {
+    match s.film {
+        ljos::settings::FilmProfile::None => None,
+        ljos::settings::FilmProfile::KodakGold200 => Some(ljos::film::gold200()),
+    }
 }
