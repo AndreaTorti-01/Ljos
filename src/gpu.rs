@@ -244,6 +244,7 @@ impl<'a> Binds<'a> {
                 // pipeline.wgsl defaults
                 7 => Some(wgpu::BindingResource::Sampler(&k.sampler)),
                 16 => Some(wgpu::BindingResource::TextureView(&k.dummy_3d)),
+                20 => Some(wgpu::BindingResource::TextureView(&k.dummy_rgba16)),
                 _ => None,
             },
         }

@@ -36,6 +36,7 @@ struct PassParams {
 @group(0) @binding(17) var<storage, read_write> abuf: array<vec4<f32>>;
 @group(0) @binding(18) var o_rgba32: texture_storage_2d<rgba32float, write>;
 @group(0) @binding(19) var t_aux4: texture_2d<f32>;
+@group(0) @binding(20) var t_aux5: texture_2d<f32>;
 
 fn work_size() -> vec2<i32> { return vec2<i32>(i32(P.out_size.x), i32(P.out_size.y)); }
 fn pass_size() -> vec2<i32> { return PP.i.xy; }
@@ -498,6 +499,16 @@ fn tone(@builtin(global_invocation_id) gid: vec3<u32>) {
     let loc = local_at(p);
     let I0 = log_lum(rgb);
 
+    // Glow / halation in scene-linear light, before the tone curve (spektrafilm's model:
+    // E' = (E + a·Σ w_k G(σ√k) B) / (1 + a), here as E + a/(1+a)·(H − B) so that a
+    // threshold (B ≠ E) stays energy conserving and local).
+    if (P.glow.x > 0.0) {
+        let H = textureSampleLevel(t_aux5, samp, p / vec2<f32>(work_size()), 0.0).rgb;
+        let B = rgb * glow_weight(rgb);
+        let at = P.glow.x * glow_tint();
+        rgb = max(rgb + at / (1.0 + at) * (H - B), vec3<f32>(0.0));
+    }
+
     // Dehaze (scene-linear, scale-equivariant).
     let dh = clamp(P.basic2.x + loc.a2.x, -1.0, 1.0);
     if (dh != 0.0 && PP.i.w >= 0) {
@@ -683,6 +694,21 @@ fn sharpen(@builtin(global_invocation_id) gid: vec3<u32>) {
 // 7. Glow: bright-pass + dual-filter blur pyramid.
 //    glow_bright: t_src (work) -> half res. PP.a = (threshold, knee)
 
+// Glow source: scene-linear light weighted by a soft threshold in EV (none at 0).
+fn glow_weight(c: vec3<f32>) -> f32 {
+    let thr = P.glow.y;
+    if (thr <= 0.001) { return 1.0; }
+    let ev = -1.0 + 6.0 * thr;
+    let e = log2(max(luma(c) * exp2(P.basic0.x), 1e-8) / 0.18);
+    return smoothstep(ev - 0.5, ev + 0.5, e);
+}
+
+// Halation color: white at warmth 0, Kodak still-film halation ratios (R 1, G 0.25, B 0) at 1.
+fn glow_tint() -> vec3<f32> {
+    return mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.25, 0.0), P.glow.z);
+}
+
+// Half-resolution bright pass (2x2 box).
 @compute @workgroup_size(16, 16)
 fn glow_bright(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<i32>(gid.xy);
@@ -692,13 +718,49 @@ fn glow_bright(@builtin(global_invocation_id) gid: vec3<u32>) {
     var c = vec3<f32>(0.0);
     for (var j = 0; j < 2; j++) {
         for (var i = 0; i < 2; i++) {
-            c += textureLoad(t_src, min(px * 2 + vec2<i32>(i, j), ws - 1), 0).rgb;
+            let v = max(textureLoad(t_src, min(px * 2 + vec2<i32>(i, j), ws - 1), 0).rgb, vec3<f32>(0.0));
+            c += v * glow_weight(v);
         }
     }
-    c *= 0.25;
-    let l = pow(max(luma(c), 0.0), 1.0 / 2.2);
-    let w = smoothstep(PP.a.x, PP.a.x + PP.a.y, l);
-    textureStore(o_rgba16, px, vec4<f32>(c * w, 1.0));
+    textureStore(o_rgba16, px, vec4<f32>(c * 0.25, 1.0));
+}
+
+// Separable gaussian, PP.a.x = sigma (px). Horizontal.
+@compute @workgroup_size(16, 16)
+fn gblur_h(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    let sz = pass_size();
+    if (px.x >= sz.x || px.y >= sz.y) { return; }
+    let sigma = max(PP.a.x, 0.3);
+    let r = min(i32(ceil(3.0 * sigma)), 32);
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var k = -r; k <= r; k++) {
+        let w = exp(-f32(k * k) / (2.0 * sigma * sigma));
+        acc += w * textureLoad(t_src, vec2<i32>(clamp(px.x + k, 0, sz.x - 1), px.y), 0).rgb;
+        wsum += w;
+    }
+    textureStore(o_rgba16, px, vec4<f32>(acc / wsum, 1.0));
+}
+
+// Vertical pass accumulating: out = t_aux1 + PP.a.y * blur(t_src).
+@compute @workgroup_size(16, 16)
+fn gblur_v_acc(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    let sz = pass_size();
+    if (px.x >= sz.x || px.y >= sz.y) { return; }
+    let sigma = max(PP.a.x, 0.3);
+    let r = min(i32(ceil(3.0 * sigma)), 32);
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var k = -r; k <= r; k++) {
+        let w = exp(-f32(k * k) / (2.0 * sigma * sigma));
+        acc += w * textureLoad(t_src, vec2<i32>(px.x, clamp(px.y + k, 0, sz.y - 1)), 0).rgb;
+        wsum += w;
+    }
+    var prev = vec3<f32>(0.0);
+    if (PP.i.z > 0) { prev = textureLoad(t_aux1, px, 0).rgb; }
+    textureStore(o_rgba16, px, vec4<f32>(prev + PP.a.y * acc / wsum, 1.0));
 }
 
 @compute @workgroup_size(16, 16)
@@ -717,47 +779,37 @@ fn glow_down(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(o_rgba16, px, vec4<f32>(c / 8.0, 1.0));
 }
 
-// t_src = coarser level (upsampled with a tent), t_aux1 = same-level down result
-@compute @workgroup_size(16, 16)
-fn glow_up(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let px = vec2<i32>(gid.xy);
-    let sz = pass_size();
-    if (px.x >= sz.x || px.y >= sz.y) { return; }
-    let ts = vec2<f32>(textureDimensions(t_src));
-    let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(sz);
-    let o = 1.0 / ts;
-    var c = vec3<f32>(0.0);
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(-o.x, 0.0), 0.0).rgb * 2.0;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(o.x, 0.0), 0.0).rgb * 2.0;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(0.0, -o.y), 0.0).rgb * 2.0;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(0.0, o.y), 0.0).rgb * 2.0;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(-o.x, -o.y), 0.0).rgb;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(o.x, -o.y), 0.0).rgb;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(-o.x, o.y), 0.0).rgb;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(o.x, o.y), 0.0).rgb;
-    c /= 12.0;
-    let here = textureLoad(t_aux1, px, 0).rgb;
-    textureStore(o_rgba16, px, vec4<f32>(c + here, 1.0));
+// ---------------------------------------------------------------------------
+// 8. Finish: post-crop vignette, grain, output color space, overlays.
+//    t_src = work
+
+// Unit-variance grain noise: value noise octaves mixed by roughness.
+fn grain_field(q: vec2<f32>, seed: u32, rough: f32) -> f32 {
+    let n = gnoise(q, seed) * (1.0 - 0.5 * rough) + gnoise(q * 2.3 + 17.0, seed + 3u) * (0.5 + 0.5 * rough)
+        + gnoise(q * 0.45 + 5.0, seed + 9u) * 0.35;
+    return n / 0.37;
 }
 
-// ---------------------------------------------------------------------------
-// 8. Finish: glow, post-crop vignette, grain, output color space, overlays.
-//    t_src = work, t_aux1 = glow (any res, sampled), PP.a = (glow levels norm, has glow, dither, _)
+// Relative grain strength vs. display tone (gamma 2.2), normalized at middle grey.
+// Piecewise linear through spektrafilm Kodak Gold 200 measurements.
+fn grain_tone(pv: f32) -> f32 {
+    var xs = array<f32, 12>(0.0, 0.0946, 0.1045, 0.1243, 0.178, 0.303, 0.504, 0.735, 0.898, 0.958, 0.974, 1.0);
+    var ys = array<f32, 12>(0.33, 0.334, 0.445, 0.694, 1.14, 1.284, 1.0, 0.631, 0.231, 0.063, 0.017, 0.0);
+    let x = clamp(pv, 0.0, 1.0);
+    for (var i = 1; i < 12; i++) {
+        if (x <= xs[i]) {
+            let t = (x - xs[i - 1]) / max(xs[i] - xs[i - 1], 1e-6);
+            return mix(ys[i - 1], ys[i], t);
+        }
+    }
+    return 0.0;
+}
 
 fn finish_color(px: vec2<i32>) -> vec4<f32> {
     let p = vec2<f32>(px) + 0.5;
     let ws = vec2<f32>(work_size());
     let src = textureLoad(t_src, px, 0);
     var rgb = max(src.rgb, vec3<f32>(0.0));
-
-    // Glow / halation (screen blend in display-linear light).
-    if (PP.a.y > 0.5) {
-        let g = textureSampleLevel(t_aux1, samp, p / ws, 0.0).rgb * PP.a.x;
-        let warm = P.glow.z;
-        let tint = mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.45, 0.2), warm);
-        let gl = g * tint * P.glow.x;
-        rgb = rgb + gl * (1.0 - min(rgb, vec3<f32>(1.0)));
-    }
 
     // Post-crop vignette.
     let va = P.vignette.x;
@@ -783,7 +835,9 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
         }
     }
 
-    // Film grain: resolution-independent noise anchored in image coordinates.
+    // Film grain: resolution-independent noise anchored in image coordinates, applied
+    // multiplicatively in linear light. Strength vs. tone and the color structure are
+    // measured from spektrafilm's Kodak Gold 200 grain model (see film.rs).
     let ga = P.grain.x;
     if (ga > 0.0) {
         let o = out_to_ori(p);
@@ -791,13 +845,16 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
         let size_work = size_full * P.out_size.z;
         let q = o / size_full;
         let rough = P.grain.z;
-        let seed = u32(P.grain.w);
-        var nz = gnoise(q, seed) * (1.0 - 0.5 * rough) + gnoise(q * 2.3 + 17.0, seed + 3u) * (0.5 + 0.5 * rough) + gnoise(q * 0.45 + 5.0, seed + 9u) * 0.35;
-        nz *= min(1.0, size_work * 0.8) / 0.9;
-        let y = luma(rgb);
-        let pv = pow(max(y, 0.0), 1.0 / 2.2);
-        let pn = max(pv + ga * 0.18 * nz * (4.0 * pv * (1.0 - pv) + 0.15), 0.0);
-        if (pv > 1e-5) { rgb *= pow(pn / pv, 2.2); }
+        let n0 = grain_field(q, 1u, rough);
+        let n1 = grain_field(q + 31.7, 21u, rough);
+        let n2 = grain_field(q + 63.1, 41u, rough);
+        // Cholesky factor of the measured log-RGB covariance (luma std normalized to 1).
+        let colored = vec3<f32>(1.0872 * n0, 0.7513 * n0 + 0.7444 * n1, 0.6328 * n0 + 0.4818 * n1 + 1.4826 * n2);
+        let nz = mix(vec3<f32>(n0), colored, P.grain.w);
+        // Averaging over a work pixel larger than the grain lowers its visible strength.
+        let att = min(1.0, size_work);
+        let pv = pow(max(luma(rgb), 0.0), 1.0 / 2.2);
+        rgb *= exp(ga * grain_tone(pv) * att * nz);
     }
 
     // Overlays.

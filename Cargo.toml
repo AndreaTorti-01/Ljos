@@ -2,6 +2,8 @@
 name = "ljos"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
+description = "Ljós: a lean, GPU-accelerated raw photo editor"
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }

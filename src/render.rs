@@ -470,6 +470,12 @@ pub fn out_to_ori_affine(src: &Source, s: &Settings, ww: u32, wh: u32) -> [[f32;
     ]
 }
 
+/// Glow (halation) first-bounce sigma as a fraction of the long edge.
+/// Size 31 ≈ 65 µm on a 36 mm frame, spektrafilm's Kodak Gold 200 value.
+pub fn glow_sigma(size: f32) -> f32 {
+    0.0005 * (6.0 * size / 100.0).exp2()
+}
+
 pub fn build_params(src: &Source, s: &Settings, o: &RenderOpts, lens: Option<&LensCorrection>, ww: u32, wh: u32) -> GpuParams {
     let mut p = GpuParams::default();
     let (ow, oh) = src.oriented_size(s.geometry.quarter_turns);
@@ -518,8 +524,10 @@ pub fn build_params(src: &Source, s: &Settings, o: &RenderOpts, lens: Option<&Le
     p.vignette2 = [e.vignette_highlights / 100.0, ww as f32 / wh as f32, 0.0, 0.0];
     // Grain size in full-resolution pixels, relative to a 24 MP frame.
     let ref_scale = (ow.max(oh) as f32 / 6000.0).max(0.25);
-    p.grain = [e.grain_amount / 100.0, (1.0 + e.grain_size / 100.0 * 4.0) * ref_scale, e.grain_roughness / 100.0, 1.0];
-    p.glow = [e.glow_amount / 100.0, e.glow_threshold / 100.0, e.glow_warmth / 100.0, 0.0];
+    // Amount 100 = log-exposure std 0.25 at middle grey.
+    p.grain = [e.grain_amount / 100.0 * 0.25, (1.0 + e.grain_size / 100.0 * 4.0) * ref_scale, e.grain_roughness / 100.0, e.grain_color / 100.0];
+    // Amount 100 = halation strength 0.25 (Kodak Gold 200 red ≈ 0.08).
+    p.glow = [e.glow_amount / 100.0 * 0.25, e.glow_threshold / 100.0, e.glow_warmth / 100.0, 0.0];
 
     let om = &o.output.matrix;
     p.out_mat0 = row(om, 0);
@@ -813,6 +821,41 @@ impl Renderer {
             (-1, (tone_c.0.clone(), tone_c.1.clone()))
         };
 
+        // Glow / halation source, from scene-linear light (applied in the tone pass).
+        // Point spread as in spektrafilm: three gaussian bounces σ√k weighted 4/7, 2/7, 1/7.
+        let glow = if s.effects.glow_amount > 0.0 {
+            let (mut lw, mut lh) = (ww.div_ceil(2), wh.div_ceil(2));
+            let half = pool.get(gpu, "glow0", lw, lh, F::Rgba16Float);
+            let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
+            gpu.dispatch(enc, "glow_bright", &base().buf(12, &p).view(3, &cur.1).view(8, &half.1), lw, lh);
+            let mut sigma = glow_sigma(s.effects.glow_size) * long * 0.5;
+            let mut lv = half;
+            let mut l = 1;
+            while sigma >= 3.0 && lw > 8 && lh > 8 {
+                lw = lw.div_ceil(2);
+                lh = lh.div_ceil(2);
+                let t = pool.get(gpu, &format!("glowD{l}"), lw, lh, F::Rgba16Float);
+                let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
+                gpu.dispatch(enc, "glow_down", &base().buf(12, &p).view(3, &lv.1).view(8, &t.1), lw, lh);
+                lv = t;
+                sigma *= 0.5;
+                l += 1;
+            }
+            let tmp = pool.get(gpu, "glowT", lw, lh, F::Rgba16Float);
+            let acc = [pool.get(gpu, "glowA0", lw, lh, F::Rgba16Float), pool.get(gpu, "glowA1", lw, lh, F::Rgba16Float)];
+            for k in 0..3usize {
+                let sg = sigma * ((k + 1) as f32).sqrt();
+                let w = [4.0, 2.0, 1.0][k] / 7.0;
+                let p = pp(gpu, PassParams { a: [sg, w, 0.0, 0.0], i: [lw as i32, lh as i32, k as i32, 0], ..Default::default() });
+                gpu.dispatch(enc, "gblur_h", &base().buf(12, &p).view(3, &lv.1).view(8, &tmp.1), lw, lh);
+                let prev = &acc[(k + 1) % 2];
+                gpu.dispatch(enc, "gblur_v_acc", &base().buf(12, &p).view(3, &tmp.1).view(4, &prev.1).view(8, &acc[k % 2].1), lw, lh);
+            }
+            Some(acc[0].clone())
+        } else {
+            None
+        };
+
         // 4. tone
         let film_view;
         let film_on = o.film.is_some();
@@ -838,6 +881,9 @@ impl Renderer {
             film_view = f.view(gpu);
             tb_binds = tb_binds.view(16, &film_view);
         }
+        if let Some(g) = &glow {
+            tb_binds = tb_binds.view(20, &g.1);
+        }
         gpu.dispatch(enc, "tone", &tb_binds, ww, wh);
         std::mem::swap(&mut cur, &mut other);
 
@@ -861,38 +907,6 @@ impl Renderer {
             std::mem::swap(&mut cur, &mut other);
         }
 
-        // 7. glow pyramid
-        let glow_on = s.effects.glow_amount > 0.0;
-        let mut glow_tex = None;
-        if glow_on {
-            let radius = long * (0.004 + 0.06 * s.effects.glow_size / 100.0);
-            let levels = (radius.log2().ceil() as i32).clamp(2, 9) as u32;
-            let mut downs = Vec::new();
-            let (mut lw, mut lh) = (ww.div_ceil(2), wh.div_ceil(2));
-            let lv = pool.get(gpu, "glow0", lw, lh, F::Rgba16Float);
-            let thr = s.effects.glow_threshold / 100.0;
-            let p = pp(gpu, PassParams { a: [thr * 0.9, 0.15, 0.0, 0.0], i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
-            gpu.dispatch(enc, "glow_bright", &base().buf(12, &p).view(3, &cur.1).view(8, &lv.1), lw, lh);
-            downs.push((lw, lh, lv));
-            for l in 1..levels {
-                lw = lw.div_ceil(2).max(1);
-                lh = lh.div_ceil(2).max(1);
-                let t = pool.get(gpu, &format!("glowD{l}"), lw, lh, F::Rgba16Float);
-                let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
-                gpu.dispatch(enc, "glow_down", &base().buf(12, &p).view(3, &downs.last().unwrap().2.1).view(8, &t.1), lw, lh);
-                downs.push((lw, lh, t));
-            }
-            let mut up = downs.last().unwrap().2.clone();
-            for l in (0..downs.len() - 1).rev() {
-                let (lw, lh, ref here) = downs[l];
-                let t = pool.get(gpu, &format!("glowU{l}"), lw, lh, F::Rgba16Float);
-                let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
-                gpu.dispatch(enc, "glow_up", &base().buf(12, &p).view(3, &up.1).view(4, &here.1).view(8, &t.1), lw, lh);
-                up = t;
-            }
-            glow_tex = Some((up, 1.0 / levels as f32));
-        }
-
         // 8. finish
         let (fmt, kernel) = match o.target {
             Target::Display => (F::Rgba8Unorm, "finish_display"),
@@ -900,10 +914,8 @@ impl Renderer {
         };
         let out = gpu.tex("out", ww, wh, fmt);
         let out_v = out.create_view(&Default::default());
-        let gnorm = glow_tex.as_ref().map(|g| g.1).unwrap_or(0.0);
-        let p = pp(gpu, PassParams { a: [gnorm, if glow_on { 1.0 } else { 0.0 }, 0.0, 0.0], i: size_i, ..Default::default() });
-        let gview = glow_tex.as_ref().map(|g| &g.0.1).unwrap_or(&gpu.k.dummy_rgba16);
-        let mut fb = base().buf(12, &p).view(3, &cur.1).view(4, gview);
+        let p = pp(gpu, PassParams { i: size_i, ..Default::default() });
+        let mut fb = base().buf(12, &p).view(3, &cur.1);
         fb = if o.target == Target::Display { fb.view(13, &out_v) } else { fb.view(14, &out_v) };
         gpu.dispatch(enc, kernel, &fb, ww, wh);
         RenderOutput { texture: out, view: out_v, w: ww, h: wh }

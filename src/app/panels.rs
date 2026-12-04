@@ -314,6 +314,7 @@ fn effects(app: &mut LjosApp, ui: &mut egui::Ui) {
         slider(ui, "Amount", &mut e.grain_amount, 0.0..=100.0, 0.0);
         slider(ui, "Size", &mut e.grain_size, 0.0..=100.0, d.grain_size);
         slider(ui, "Roughness", &mut e.grain_roughness, 0.0..=100.0, d.grain_roughness);
+        slider(ui, "Color", &mut e.grain_color, 0.0..=100.0, d.grain_color);
         ui.label(RichText::new("Glow").weak());
         slider(ui, "Amount", &mut e.glow_amount, 0.0..=100.0, 0.0);
         slider(ui, "Size", &mut e.glow_size, 0.0..=100.0, d.glow_size);

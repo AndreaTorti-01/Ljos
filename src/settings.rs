@@ -173,6 +173,7 @@ pub struct Effects {
     pub grain_amount: f32,       // 0..100
     pub grain_size: f32,         // 0..100
     pub grain_roughness: f32,    // 0..100
+    pub grain_color: f32,        // 0..100 (0 = monochrome)
     pub glow_amount: f32,        // 0..100
     pub glow_size: f32,          // 0..100
     pub glow_threshold: f32,     // 0..100
@@ -190,6 +191,7 @@ impl Default for Effects {
             grain_amount: 0.0,
             grain_size: 25.0,
             grain_roughness: 50.0,
+            grain_color: 0.0,
             glow_amount: 0.0,
             glow_size: 50.0,
             glow_threshold: 60.0,
