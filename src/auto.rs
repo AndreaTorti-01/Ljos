@@ -52,9 +52,10 @@ pub fn auto_tone(src: &Source, s: &mut Settings) {
     }
     ys.sort_by(|a, b| a.total_cmp(b));
     let q = |f: f32| ys[((ys.len() - 1) as f32 * f) as usize];
-    // Exposure: bring the log-average (key) toward middle grey, mildly.
+    // Exposure: bring the log-average (key) toward the scene value the tone curve
+    // renders as display middle grey (ACR3(0.095) ~ 0.18), mildly.
     let log_avg = (ys.iter().map(|y| (*y as f64).ln()).sum::<f64>() / ys.len() as f64).exp();
-    let key_ev = (0.18 / log_avg).log2();
+    let key_ev = (0.095 / log_avg).log2();
     let exposure = (key_ev * 0.75).clamp(-3.0, 3.5) as f32;
     let g = 2f32.powf(exposure);
     let hi = q(0.995) * g;

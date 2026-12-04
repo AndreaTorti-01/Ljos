@@ -1,5 +1,6 @@
 pub mod auto;
 pub mod color;
+pub mod export;
 pub mod film;
 pub mod gpu;
 pub mod lens;

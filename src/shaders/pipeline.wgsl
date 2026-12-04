@@ -204,7 +204,7 @@ fn nr_fwd(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 struct NrOut {
-    smooth: vec3<f32>,
+    lowpass: vec3<f32>,
     detail: vec3<f32>,
 };
 
@@ -237,8 +237,8 @@ fn nr_level_eval(px: vec2<i32>) -> NrOut {
         }
     }
     var o: NrOut;
-    o.smooth = vec3<f32>(sy / wy, sc / wc);
-    o.detail = c0 - o.smooth;
+    o.lowpass = vec3<f32>(sy / wy, sc / wc);
+    o.detail = c0 - o.lowpass;
     return o;
 }
 
@@ -263,7 +263,7 @@ fn nr_level(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var acc = vec4<f32>(0.0);
     if (PP.a.w < 0.5) { acc = textureLoad(t_aux1, px, 0); }
-    textureStore(o_rgba16, px, vec4<f32>(r.smooth, textureLoad(t_src, px, 0).a));
+    textureStore(o_rgba16, px, vec4<f32>(r.lowpass, textureLoad(t_src, px, 0).a));
     textureStore(o2_rgba16, px, vec4<f32>(acc.rgb + d, 1.0));
 }
 
@@ -275,7 +275,7 @@ fn nr_stats(@builtin(global_invocation_id) gid: vec3<u32>) {
     let sz = pass_size();
     if (px.x >= sz.x || px.y >= sz.y) { return; }
     let r = nr_level_eval(px);
-    textureStore(o_rgba16, px, vec4<f32>(r.smooth, 1.0));
+    textureStore(o_rgba16, px, vec4<f32>(r.lowpass, 1.0));
     let base = u32(PP.i.z) * 1024u;
     let dy = abs(r.detail.x);
     let dc = length(r.detail.yz);
