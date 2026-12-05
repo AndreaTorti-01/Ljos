@@ -131,19 +131,6 @@ Requested by the owner (several were session-1 proposals):
 
 ## History
 
-Session 2 on `claude/trusting-wozniak-vaggpo`: 61d29e1 (tiled rendering, xmp2, presets,
-display ICC, orientations, logo and fonts) and the app rewrite after it.
-
-Session 1 commits on `claude/exciting-bardeen-o1kzn9`:
-
-| Commit | Content |
-|---|---|
-| d64c568 | scaffold, raw decoding, color science |
-| 9bc857e | GPU pipeline, lensfun |
-| b60e66b | export, CLI, ACR3 curve |
-| b98a329 | XMP |
-| f8d47c4 | crop geometry, library |
-| 94f3719 | egui app |
-| adf8fb6 | Gold 200 |
-| f29f8ff | UI test fixes |
-| 3625764 | review fixes |
+`git log` on `main` is the history. Session 1 built the editor and the Gold 200 profile;
+session 2 added tiled rendering, `.xmp2` sidecars, presets and the UI rewrite; session 3
+added the README, the website and the copy rules, and moved all work to `main`.

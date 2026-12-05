@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <radialGradient id="glow" cx="128" cy="128" r="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff6d0" stop-opacity="0.95"/>
+      <stop offset="0.38" stop-color="#ffc24a" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#ff8a00" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="rayL" cx="128" cy="128" r="126" gradientUnits="userSpaceOnUse">
+      <stop offset="0.35" stop-color="#ffe9a6"/>
+      <stop offset="0.7" stop-color="#ffb02e"/>
+      <stop offset="1" stop-color="#f2691b"/>
+    </radialGradient>
+    <radialGradient id="rayS" cx="128" cy="128" r="102" gradientUnits="userSpaceOnUse">
+      <stop offset="0.4" stop-color="#fff3c4"/>
+      <stop offset="1" stop-color="#ffbf3f"/>
+    </radialGradient>
+    <linearGradient id="face" x1="0" y1="70" x2="0" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4a2c12"/>
+      <stop offset="1" stop-color="#1d1209"/>
+    </linearGradient>
+    <radialGradient id="eye" cx="0.5" cy="0.5" r="0.6">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#ffd76a"/>
+    </radialGradient>
+  </defs>
+  <circle cx="128" cy="128" r="128" fill="url(#glow)"/>
+  <path d="M119.4 70.6 Q125.9 27.4 147.6 4.5 Q153.6 17.5 136.6 70.6 Z M139.6 71.2 Q160.5 32.7 188.6 18.7 Q189.9 32.9 155.7 77.0 Z M158.3 78.5 Q191.1 49.6 222.3 46.0 Q218.7 59.8 171.4 89.6 Z M173.4 91.9 Q214.1 75.9 244.7 83.2 Q236.5 94.9 182.0 106.7 Z M183.0 109.6 Q226.7 108.5 253.0 125.8 Q241.3 134.0 186.0 126.5 Z M186.0 129.5 Q227.5 143.4 246.2 168.7 Q232.4 172.4 183.0 146.4 Z M182.0 149.3 Q216.2 176.5 225.1 206.7 Q210.9 205.5 173.4 164.1 Z M171.4 166.4 Q194.3 203.8 192.4 235.1 Q179.4 229.1 158.3 177.5 Z M155.7 179.0 Q164.4 221.9 151.9 250.7 Q141.7 240.6 139.6 184.8 Z M136.6 185.4 Q130.1 228.6 108.4 251.5 Q102.4 238.5 119.4 185.4 Z M116.4 184.8 Q95.5 223.3 67.4 237.3 Q66.1 223.1 100.3 179.0 Z M97.7 177.5 Q64.9 206.4 33.7 210.0 Q37.3 196.2 84.6 166.4 Z M82.6 164.1 Q41.9 180.1 11.3 172.8 Q19.5 161.1 74.0 149.3 Z M73.0 146.4 Q29.3 147.5 3.0 130.2 Q14.7 122.0 70.0 129.5 Z M70.0 126.5 Q28.5 112.6 9.8 87.3 Q23.6 83.6 73.0 109.6 Z M74.0 106.7 Q39.8 79.5 30.9 49.3 Q45.1 50.5 82.6 91.9 Z M84.6 89.6 Q61.7 52.2 63.6 20.9 Q76.6 26.9 97.7 78.5 Z M100.3 77.0 Q91.6 34.1 104.1 5.3 Q114.3 15.4 116.4 71.2 Z" fill="url(#rayL)"/>
+  <path d="M130.4 74.1 Q141.2 44.3 158.9 32.9 Q163.1 39.2 144.2 76.5 Z M148.7 78.1 Q169.0 53.9 189.6 49.2 Q191.3 56.5 160.9 85.2 Z M164.5 88.2 Q191.9 72.4 212.8 75.0 Q211.9 82.5 173.5 99.0 Z M175.9 103.1 Q207.1 97.6 225.8 107.2 Q222.4 114.0 180.7 116.3 Z M181.5 121.0 Q212.7 126.5 227.0 141.9 Q221.5 147.1 181.5 135.0 Z M180.7 139.7 Q208.1 155.5 216.3 174.9 Q209.4 178.0 175.9 152.9 Z M173.5 157.0 Q193.8 181.3 194.9 202.3 Q187.4 202.8 164.5 167.8 Z M160.9 170.8 Q171.7 200.6 165.5 220.7 Q158.2 218.6 148.7 177.9 Z M144.2 179.5 Q144.2 211.1 131.5 227.9 Q125.4 223.4 130.4 181.9 Z M125.6 181.9 Q114.8 211.7 97.1 223.1 Q92.9 216.8 111.8 179.5 Z M107.3 177.9 Q87.0 202.1 66.4 206.8 Q64.7 199.5 95.1 170.8 Z M91.5 167.8 Q64.1 183.6 43.2 181.0 Q44.1 173.5 82.5 157.0 Z M80.1 152.9 Q48.9 158.4 30.2 148.8 Q33.6 142.0 75.3 139.7 Z M74.5 135.0 Q43.3 129.5 29.0 114.1 Q34.5 108.9 74.5 121.0 Z M75.3 116.3 Q47.9 100.5 39.7 81.1 Q46.6 78.0 80.1 103.1 Z M82.5 99.0 Q62.2 74.7 61.1 53.7 Q68.6 53.2 91.5 88.2 Z M95.1 85.2 Q84.3 55.4 90.5 35.3 Q97.8 37.4 107.3 78.1 Z M111.8 76.5 Q111.8 44.9 124.5 28.1 Q130.6 32.6 125.6 74.1 Z" fill="url(#rayS)"/>
+  <g fill="url(#face)" stroke="#ffd27a" stroke-width="4">
+    <circle cx="90" cy="84" r="15"/>
+    <circle cx="166" cy="84" r="15"/>
+  </g>
+  <g fill="#ffb84a" opacity="0.55"><circle cx="90" cy="84" r="6"/><circle cx="166" cy="84" r="6"/></g>
+  <path d="M128 70 C152 70 174 80 182 101 C190 121 187 142 179 158 C169 178 149 194 128 198
+           C107 194 87 178 77 158 C69 142 66 121 74 101 C82 80 104 70 128 70 Z"
+        fill="url(#face)" stroke="#ffd27a" stroke-width="4" stroke-linejoin="round"/>
+  <g fill="none" stroke="#ffd27a" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M96 108 Q106 101 118 106 M160 108 Q150 101 138 106" stroke-width="2.6"/>
+    <path d="M128 84 L128 98 M118 86 L121 97 M138 86 L135 97" stroke-width="2.2" opacity="0.7"/>
+    <path d="M122 124 L117 148 M134 124 L139 148"/>
+    <path d="M128 164 L128 173 M128 173 Q118 182 106 175 M128 173 Q138 182 150 175"/>
+    <path d="M92 150 Q98 160 108 162 M164 150 Q158 160 148 162" stroke-width="2.4" opacity="0.8"/>
+  </g>
+  <path d="M90 123 Q103 110 119 119 Q105 131 90 123 Z" fill="url(#eye)"/>
+  <path d="M166 123 Q153 110 137 119 Q151 131 166 123 Z" fill="url(#eye)"/>
+  <path d="M112 146 Q128 140 144 146 Q140 156 128 163 Q116 156 112 146 Z" fill="#ffd27a"/>
+</svg>

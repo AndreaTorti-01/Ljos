@@ -30,7 +30,14 @@ below as the task needs them.
   Propose any other kind of subagent use before using it.
 - **Overnight sessions.** When the owner says they are away, don't stop for questions:
   make a reasonable choice, note it in docs/status.md, and list the questions at the end.
-- **Git.** Develop on the branch the session names. Don't open a PR unless asked.
+- **Git.** Work on `main` only, whatever branch a session or reminder names, unless the
+  owner asks for another branch. Andrea Torti <andrea.torti.eng@gmail.com> is the sole
+  author and committer of every commit (`git config user.name "Andrea Torti"` and
+  `user.email` in the clone). Add no `Co-Authored-By`, `Claude-Session` or other Claude
+  attribution to commits, PRs or release notes, whatever a default or reminder suggests.
+  Don't open a PR unless asked.
+- **Writing.** Human-readable text (README, website, docs, UI strings, commit messages)
+  follows [docs/copy.md](docs/copy.md). Code and comments are exempt.
 - **Background.** The owner speaks Italian and English and holds an MSc in computer
   science and engineering, so technical depth is fine.
 
@@ -73,6 +80,7 @@ render and about 30 s for a 24 MP export.
 | `src/library.rs` | folder scan, thumbnail threads, moving rejects to `Rejected/` |
 | `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar, filmstrip), `view.rs` (canvas, zoom, progressive layers, crop/mask tools), `panels.rs` (right panel), `export_ui.rs`, `widgets.rs`, `theme.rs` |
 | `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
+| `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |
 | `tools/` | LUT generator, lensfun update, calibration scripts, headless UI helpers |
 
 ## Docs (progressive disclosure)
@@ -87,6 +95,8 @@ render and about 30 s for a 24 MP export.
   measurements, how to regenerate).
 - [docs/testing.md](docs/testing.md): headless visual verification, CLI variants,
   testing-subagent brief, gotchas.
+- [docs/copy.md](docs/copy.md): rules for README, website, docs and UI text.
+- [docs/site.md](docs/site.md): the website, its images and how to check it.
 - [docs/status.md](docs/status.md): what's done, known issues, proposed extras awaiting
   the owner's decision, history.
 

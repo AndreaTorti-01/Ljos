@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ljós: raw photo editor</title>
+<meta name="description" content="Raw photo editor in Rust. It develops raws on the GPU in Camera Raw's order, has a Kodak Gold 200 profile built from datasheet data, and keeps edits in sidecars.">
+<meta property="og:title" content="Ljós: raw photo editor">
+<meta property="og:description" content="Raw photo editor in Rust. It develops raws on the GPU in Camera Raw's order, has a Kodak Gold 200 profile built from datasheet data, and keeps edits in sidecars.">
+<meta property="og:image" content="img/bench-gold.webp">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="img/logo.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/Marcellus-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="nav">
+  <a class="brand" href="./" aria-label="Ljós home">
+    <img src="img/logo.svg" alt="" width="30" height="30">
+    <span class="word">Ljós</span>
+  </a>
+  <span class="sub">Raw photo editor</span>
+  <a class="nav-link" href="https://github.com/AndreaTorti-01/Ljos">GitHub</a>
+</header>
+
+<main id="main">
+  <section class="hero" id="hero">
+    <p class="kicker">Linux · Windows · macOS · GPLv3</p>
+    <h1>A minimal, lean Camera&nbsp;Raw.</h1>
+    <p class="lede">Ljós develops raw files on the GPU, with the sliders in Lightroom's order, and writes every edit to a sidecar next to the raw. Free and open source.</p>
+    <a class="button" href="https://github.com/AndreaTorti-01/Ljos#build-from-source">Build from source</a>
+
+    <figure class="compare" id="compare">
+      <div class="frame" style="--x: 50%">
+        <img src="img/bench-reset.webp" width="2000" height="1330" alt="A cast-iron park bench with a lion face in its armrest, rendered with the Reset preset: neutral color, no grain.">
+        <img class="after" src="img/bench-gold.webp" width="2000" height="1330" alt="The same bench with the Kodak Gold 200 preset: warmer greens, film tone curve and grain.">
+        <span class="tag left">Reset</span>
+        <span class="tag right">Gold 200</span>
+        <span class="handle" aria-hidden="true"></span>
+        <input type="range" min="0" max="100" value="50" step="0.1" aria-label="Split between Reset and Gold 200">
+      </div>
+      <figcaption class="mount">DSC_0059.NEF · Nikon D3200 · 50 mm ƒ/2.8 · 1/60 s · ISO 800</figcaption>
+    </figure>
+  </section>
+
+  <div class="strip" aria-hidden="true"><span>1</span><span>1A</span><span>2</span><span>2A</span><span>3</span><span>3A</span><span>4</span><span>4A</span></div>
+
+  <section class="sec" id="editor">
+    <div class="text">
+      <p class="frame-no">01</p>
+      <h2>Sliders in Camera Raw's order.</h2>
+    </div>
+    <figure class="shot">
+      <img src="img/editor.webp" width="1500" height="950" loading="lazy" alt="Ljós editor with the bench photo, a histogram, the Reset, Auto and Gold 200 presets, and the basic sliders on a warm grainy panel. Tone sliders other than Exposure are greyed out.">
+      <figcaption>Gold 200 locks the sliders that would change the film's look.</figcaption>
+    </figure>
+  </section>
+
+  <section class="sec" id="film">
+    <div class="text">
+      <p class="frame-no">02</p>
+      <h2>Kodak Gold 200, from the datasheet.</h2>
+      <p>A 3D LUT baked with spektrafilm from Kodak's E-7022 data. Grain and halation are measured from the same simulation.</p>
+    </div>
+    <figure class="shot">
+      <img src="img/gold-1to1.webp" width="1200" height="800" loading="lazy" alt="100% crop of the lion face on the bench armrest with the Gold 200 grain.">
+      <figcaption class="mount">100% crop · Grain 42</figcaption>
+    </figure>
+  </section>
+
+  <section class="sec" id="crop">
+    <div class="text">
+      <p class="frame-no">03</p>
+      <h2>Straighten, and the crop follows.</h2>
+    </div>
+    <figure class="shot">
+      <img src="img/crop.webp" width="1500" height="950" loading="lazy" alt="Ljós crop tool on a still life with an origami star, a toy monkey and a globe. The crop frame is rotated a few degrees and stays inside the image.">
+      <figcaption>Drag outside the frame to rotate. The crop shrinks to stay inside the image.</figcaption>
+    </figure>
+  </section>
+
+  <section class="sec" id="files">
+    <div class="text">
+      <p class="frame-no">04</p>
+      <h2>Edits live next to the raw.</h2>
+      <p>Each photo gets an <code>.xmp2</code> file with Lightroom <code>crs:</code> fields. Press X to reject a photo; the toolbar moves rejects and their sidecars to <code>Rejected/</code>. Ljós deletes nothing.</p>
+    </div>
+    <pre class="tree" aria-label="Folder listing"><code>DSC_0059.NEF
+DSC_0059.xmp2
+DSC_0750.NEF
+DSC_0750.xmp2
+<b>Rejected/</b>
+  _MG_7191.CR2
+  _MG_7191.xmp2</code></pre>
+  </section>
+
+  <section class="sec" id="cli">
+    <div class="text">
+      <p class="frame-no">05</p>
+      <h2>The same pipeline from a shell.</h2>
+    </div>
+    <pre class="tree"><code><i>$</i> ljos render DSC_0059.NEF out.jpg --long 2000
+<i>$</i> ljos render DSC_0059.NEF out.tif --space prophoto
+<i>$</i> ljos render DSC_0059.NEF v/x.jpg --variants list.txt</code></pre>
+  </section>
+</main>
+
+<footer class="foot">
+  <span>© 2026 Andrea Torti</span>
+  <a href="https://github.com/AndreaTorti-01/Ljos/blob/main/LICENSE">GPL-3.0</a>
+  <a href="https://github.com/AndreaTorti-01/Ljos">GitHub</a>
+  <span>Sample raws: <a href="https://raw.pixls.us">raw.pixls.us</a>, CC0</span>
+</footer>
+
+<script src="main.js" defer></script>
+</body>
+</html>
