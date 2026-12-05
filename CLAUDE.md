@@ -20,15 +20,17 @@ below as the task needs them.
   measured or datasheet data, or absent. No eyeballed approximations.
 - **Verify every change.** Use tests and also a visual check in the headless app or the
   CLI. See [docs/testing.md](docs/testing.md).
-- **Subagents.** Use Sonnet at medium effort for:
+- **Subagents.** To keep the main context clean and usage down, use Sonnet at medium
+  effort for:
   - web research,
   - repetitive or context-polluting work, such as running UI test scripts and looking at
     many screenshots,
   - a final review pass.
 
   Propose any other kind of subagent use before using it.
-- **Git.** Develop on the branch the session names, which is
-  `claude/exciting-bardeen-o1kzn9` unless told otherwise. Don't open a PR unless asked.
+- **Overnight sessions.** When the owner says they are away, don't stop for questions:
+  make a reasonable choice, note it in docs/status.md, and list the questions at the end.
+- **Git.** Develop on the branch the session names. Don't open a PR unless asked.
 - **Background.** The owner speaks Italian and English and holds an MSc in computer
   science and engineering, so technical depth is fine.
 
@@ -43,6 +45,7 @@ target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variant
 target/release/ljos settings               # default settings JSON (paths for --set)
 tools/fetch_samples.sh /some/dir           # sample raws (D3200, Z6, D750 lossless, 450D)
 tools/run_ui.sh <files>                    # GUI on Xvfb :99 for screenshots (docs/testing.md)
+LJOS_TILE=700 target/release/ljos render ...   # force small tiles (seam check)
 ```
 
 There is no GPU in the cloud container: wgpu runs on lavapipe. Expect a 0.3–0.5 s preview
@@ -55,7 +58,7 @@ render and about 30 s for a 24 MP export.
 | `src/main.rs` | CLI (`render`, `settings`); with no subcommand it starts the GUI |
 | `src/raw.rs` | rawler decode, `PhotoMeta` (EXIF), embedded previews, orientation |
 | `src/color.rs` | camera matrices into **linear ProPhoto D50** (working space), DNG temp/tint WB, output transforms + ICC |
-| `src/render.rs` | `load_source` (upload, demosaic, mips, noise estimate) and `Renderer::render` (per-edit GPU pipeline), `GpuParams` |
+| `src/render.rs` | `load_source` (upload, demosaic, mips, noise estimate); `Renderer::begin/step/render` (tiled per-edit GPU pipeline, Fast/Full quality), `GpuParams`, `histogram` |
 | `src/shaders/*.wgsl` | `demosaic.wgsl` (RCD), `pipeline.wgsl` (all edit passes), `common.wgsl` |
 | `src/gpu.rs` | device setup, kernel reflection via naga, `Binds` builder (default dummy bindings), readback, GPU error counter |
 | `src/tone.rs`, `src/auto.rs` | ACR3-based tone curve LUT; Auto tone |
@@ -63,10 +66,13 @@ render and about 30 s for a 24 MP export.
 | `src/lens.rs` | lensfun DB (`data/lensfun-db.xml.gz`): camera/lens matching, distortion/TCA/vignetting |
 | `src/geometry.rs` | crop rectangle, straighten auto-shrink, handle drags |
 | `src/settings.rs` | `Settings` (serde; every struct `#[serde(default)]`) |
-| `src/xmp.rs` | sidecar read/write: `crs:` fields (Lightroom compatible) and `ljos:Settings` JSON |
-| `src/export.rs` | JPEG (mozjpeg) / TIFF16 / PNG16 with EXIF and ICC, atomic writes |
+| `src/xmp.rs` | `.xmp2` sidecar read/write: `crs:` fields (Lightroom compatible), `ljos:Settings` JSON, crop fields |
+| `src/presets.rs` | Reset / Auto / Kodak Gold 200 presets, auto noise reduction |
+| `src/display_icc.rs` | monitor ICC profile detection (Windows, macOS, Linux) |
+| `src/export.rs` | JPEG (mozjpeg) / TIFF16 / PNG16 with EXIF and ICC, atomic writes, size estimate |
 | `src/library.rs` | folder scan, thumbnail threads, moving rejects to `Rejected/` |
-| `src/app/` | `mod.rs` (app state, canvas, tools, loader/export threads), `panels.rs` (right panel), `widgets.rs` |
+| `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar, filmstrip), `view.rs` (canvas, zoom, progressive layers, crop/mask tools), `panels.rs` (right panel), `export_ui.rs`, `widgets.rs`, `theme.rs` |
+| `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
 | `tools/` | LUT generator, lensfun update, calibration scripts, headless UI helpers |
 
 ## Docs (progressive disclosure)
@@ -88,7 +94,7 @@ render and about 30 s for a 24 MP export.
 
 - **Never delete user files.** Rejects are *moved* (raw and sidecar) into `Rejected/`.
   Exports never overwrite: they pick a free name and write a temp file, then rename.
-- **Sidecars:**
+- **Sidecars** (`<stem>.xmp2`; Adobe's `.xmp` is never written):
   - A reject toggle writes only `xmp:Rating` (−1 means rejected).
   - An edit replaces only the `crs:` keys Ljós writes, plus `ljos:*`.
   - A sidecar that can't be read is never replaced, and autosave stops for it.

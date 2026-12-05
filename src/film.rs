@@ -98,6 +98,10 @@ fn parse_lut(gz: &[u8]) -> anyhow::Result<FilmLut> {
 /// Values measured against spektrafilm's Kodak Gold 200 (grain: log-exposure std 0.133
 /// at grey with 6 µm pixels of a 36 mm frame = amount 53, correlated RGB = color 100;
 /// halation: σ 65 µm, red 0.08).
+/// Default grain amount of the Kodak Gold 200 look: a little under the measured 53
+/// (the owner's choice), luminance grain only.
+pub const KODAK_GOLD_200_GRAIN: f32 = 42.0;
+
 pub fn apply_profile_effects(old: FilmProfile, new: FilmProfile, e: &mut Effects) {
     if old == new {
         return;
@@ -108,7 +112,7 @@ pub fn apply_profile_effects(old: FilmProfile, new: FilmProfile, e: &mut Effects
             // 53 matches spektrafilm's measured strength at middle grey; the starting
             // point is a little below it (owner's preference), monochrome (the measured
             // colour structure is still available on the Color slider, 100 = measured).
-            e.grain_amount = 42.0;
+            e.grain_amount = KODAK_GOLD_200_GRAIN;
             e.grain_size = 15.0;
             e.grain_roughness = 0.0;
             e.grain_color = 0.0;

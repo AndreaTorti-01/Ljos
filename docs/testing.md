@@ -11,11 +11,19 @@ the GUI runs on Xvfb.
 - tone curve: ACR3 match, monotonicity, ends
 - color: temperature/tint round trips
 - XMP: round trip, Lightroom merge preservation, rating-only writes, refusing unknown files
-- geometry: straighten inscribes and recovers; handles keep aspect and bounds
+- geometry: straighten inscribes and recovers; handles keep aspect and bounds; drags
+  slide along borders
+- crop dim mesh covers the outside exactly once at any angle (the old "black triangle")
+- presets keep geometry and reset the look; EXIF orientations (mirrored ones too)
+- tile splitting covers the rectangle
 - Gold 200 LUT sanity
-- reject moves
+- reject moves (both sidecars)
 
 Nothing exercises the GPU pipeline yet. Use CLI renders for that.
+
+**Tile seams.** `LJOS_TILE=700 ljos render ...` forces small tiles; compare against a
+default render with NR, clarity, dehaze, glow, texture and lens corrections on. The
+16-bit outputs should differ by at most 1 LSB.
 
 ## Sample raws
 
@@ -67,8 +75,14 @@ Gotchas:
   for detail.
 - **Logs.** The app log is in `$LJOS_LOG` (default `/tmp/ljos-ui.log`). Only the lavapipe
   "software rasterizer" warning is expected there.
-- **Copy the samples first.** Work on a copy of the samples: the app writes sidecars,
-  and rejects move files.
+- **Copy the samples first.** Work on a copy of the samples: the app writes `.xmp2`
+  sidecars, and rejects move files.
+- **Missing libraries.** A fresh container may need
+  `apt-get install mesa-vulkan-drivers xvfb xdotool imagemagick libxkbcommon-x11-0`.
+- **Progressive rendering.** After an edit, the quick render appears first and the
+  full-quality one replaces it a few seconds later on lavapipe (one tile per frame).
+  Wait for it before judging sharpness or noise.
+- **Alt views.** `xdotool keydown alt`, wait for the render, screenshot, `keyup alt`.
 
 ## Testing subagent (the owner asked for this)
 
@@ -81,7 +95,9 @@ general-purpose agent. Tell it:
 - the flows to check,
 - to report a PASS/FAIL table with screenshot paths, plus concrete bugs ordered by severity.
 
-The first session's brief covered 14 flows:
+The first session's brief covered 14 flows (the second session's 20 flows added wheel
+zoom, Alt views, undo/redo, copy/paste, presets and locks, filmstrip position, interface
+zoom and the export size estimate):
 
 - startup
 - navigation and per-photo edits

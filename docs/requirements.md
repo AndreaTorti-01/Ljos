@@ -66,3 +66,42 @@ define the product. Anything not listed here needs the owner's approval before i
     context stays clean.
 
   Propose any other repetitive, context-polluting use before doing it.
+
+## Added in the second session
+
+The owner asked for these (several were first-session proposals):
+
+- **Sidecars** in their own format ("like xmp2"), not overlapping Adobe's; the crop
+  written into the sidecar.
+- **Preview.** Work from the full original picture with a sharp downscaling filter, so
+  the fit view isn't soft; smooth mouse-wheel zoom; perceived noise/grain the same zoomed
+  in and out; no lag when zoomed in (don't recompute the whole image on a slider move).
+- **Monitor profile** detected automatically instead of chosen: Windows first and done
+  well, Linux and macOS as far as possible.
+- **Library:** the filmstrip can be scrolled past the selection without snapping back;
+  filmstrip below or on the left (movable); a global interface zoom toggle.
+- **Editing:** undo/redo; a smooth histogram (256 bins interpolated to the screen);
+  copy/paste settings between photos; vibrance and saturation; EXIF orientations
+  respected.
+- **Crop:** no odd behavior when dragging outside the frame or when the crop touches the
+  border; no black triangle when straightening with a corner on the image edge.
+- **Right panel:** sections delineated by horizontal lines, not collapsible, no section
+  names; main and secondary sliders visually different (not collapsible); custom WB not
+  selectable; an eyedropper icon instead of "Pick"; much finer mouse-wheel steps over the
+  number next to a slider; Alt shows Camera Raw-like views, especially the HSL ranges as a
+  mask.
+- **Three presets:**
+  - **Reset:** camera default, as-shot WB, everything else zero.
+  - **Auto:** auto WB, auto tone, auto NR (luma and chroma), lens corrections, CA removal:
+    "a clean slate".
+  - **Kodak Gold 200:** correct tones, lens and CA correction, auto WB; it locks and greys
+    out what would leave the look ("there are reset and auto for that"), except the grain,
+    which starts a bit lower than before with zero color grain. The panel gets a slightly
+    warmer background with faint noise.
+  - Moving a setting away from a preset shows a non-selectable "Custom" (not possible for
+    the locked Gold 200 controls).
+- **Export:** JPEG defaults to 4:2:0 with optimized Huffman tables and progressive; export
+  moves to a button away from the controls; the JPEG size is previewed before saving.
+- **Branding:** a lion with light, tied to the Ljós name, as logo; a more creative font;
+  icons instead of text where they fit; no unnecessary text (render time and the like).
+- **Process:** when the owner is away, no stopping for questions; list them at the end.

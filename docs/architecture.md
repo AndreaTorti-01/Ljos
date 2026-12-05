@@ -7,20 +7,43 @@ raw file ──rawler──▶ RawData (u16 CFA, crop, black/white, WB, matrices
    └─ load_source (once per photo) ──▶ Source                                             render.rs
         upload packed u16 → RCD demosaic on GPU (WB pre-multiplied) → rgba16f + mip chain
         proxy (small CPU copy for Auto tone / auto WB), per-level noise estimate
-   └─ Renderer::render(settings, RenderOpts{scale, target, output, film}) ─▶ texture      render.rs
+   └─ Renderer::begin/step (tiles) or render(settings, RenderOpts{scale, quality,
+        target, output, overlay, film}, rect) ─▶ texture                                   render.rs
         display: rgba8unorm (encoded); export: rgba16uint, read back → export.rs
 ```
 
-- **Preview.** The app renders at a scale quantized to 1/256. In Fit mode the image fits the
-  canvas; at 100% the whole frame renders at full resolution. While the crop tool is
-  active, the preview shows the full, uncropped frame.
-- **Re-render on demand.** A render runs only when the `RenderKey` changes. The key covers
-  path, settings, scale, display transform and overlay.
+- **Two qualities** (`render::Quality`).
+  - `Fast`: processed at the output scale, sampling the mip chain. Used while the user
+    interacts.
+  - `Full`: processed at full resolution and downscaled with a separable Lanczos-3 in
+    linear light (`ds_h`, `ds_v_display` / `ds_v_export`). This is what an export of that
+    size contains: detail, sharpening, noise and grain look the same at any zoom. Exports
+    always use it.
+- **Regions and tiles.** A render covers a rectangle of the output frame (`rect`, None =
+  all). `begin` splits it into tiles of at most `Renderer::tile` px (2048, the app uses
+  1024; `LJOS_TILE` overrides it for tests). Each tile is processed with a margin wide
+  enough for the NR wavelets and guided filters (`margins`), its origin aligned to the
+  coarsest guided-filter block, so tiles join without seams (checked: max difference
+  1/65535 between 700 px tiles and one tile). Whole-frame quantities (dehaze airlight,
+  glow field) come from a reduced-scale prepass in `begin`. `step` records and submits
+  one tile; `render` loops it.
+- **Preview** (`app/view.rs`). The view has a zoom (screen px per full-res px) and a
+  center; Fit or a smooth wheel zoom about the pointer. Only the visible part (plus a
+  margin) renders, at `min(zoom, 1)`: a slider move recomputes what is on screen only.
+  - While interacting: a `Fast` render right away. Once settled (no button down, 250 ms
+    after the last edit): a `Full` job runs one tile per frame and replaces it.
+  - Above 100 % the texture is magnified with nearest filtering.
+  - When zoomed, a whole-frame layer at the fit scale stays underneath the detail
+    layer, so panning never shows holes; it is refreshed when the view is quiet.
+  - View-only changes (zoom, pan, resize) wait until the view stops moving for 140 ms;
+    the old layers are drawn scaled meanwhile.
+  - The histogram is computed on the GPU (`histo`, 4 × 256 bins) from the whole-frame
+    layer.
+  - While the crop tool is active, the preview shows the full, uncropped frame.
 - **Same code for preview and export.** Export runs the same pipeline at export scale in a
   background thread with its own `Renderer`, and settings are read from the sidecar.
-  Preview/export consistency rests on two things: spatial parameters are fractions of the
-  long edge or in full-resolution px × scale, and the noise-reduction levels are offset by
-  `log2(1/scale)`.
+  Spatial parameters are fractions of the long edge or full-resolution px × scale, and
+  the noise-reduction levels are offset by `log2(1/scale)` for `Fast` renders.
 
 ## GPU pipeline (`src/shaders/pipeline.wgsl`, orchestrated by `Renderer::render`)
 
@@ -42,8 +65,9 @@ shader.
    - They provide the base layers for local tone, clarity, texture, and the dehaze dark
      channel.
    - Dehaze airlight comes from `downscale` + `dehaze_air`.
-4. **Glow source.** Halation is computed from scene-linear light before tone, through
-   `glow_bright` (half res), `glow_down` and `gblur_h`/`gblur_v_acc` (3 bounces).
+4. **Glow source.** Halation is computed in the whole-frame prepass from scene-linear
+   light, at the largest half-scale step where σ < 3 px: `glow_weigh`, then
+   `gblur_h`/`gblur_v_acc` (3 bounces). Tiles sample it at their frame position.
 5. **`tone`**, in this order:
    - glow/halation blend (energy-conserving),
    - dehaze,
@@ -61,7 +85,8 @@ shader.
 7. **`sharpen`.** Unsharp mask on perceptual luminance, with a halo limit and edge masking.
 8. **`finish_display` / `finish_export`.**
    - Post-crop vignette and film grain (multiplicative, in linear light).
-   - Overlays: mask and HSL visualization.
+   - Overlays (`RenderOpts::overlay`): 1 mask, 2 HSL point range, 3 highlight clipping,
+     4 shadow clipping, 5 luminance, 6 sharpening edge mask (the Alt views).
    - Output matrix with a gamut fit, then TRC encoding through a LUT built from the ICC
      profile.
    - Display output gets a dither.
@@ -99,9 +124,26 @@ shader.
 
 ## App (`src/app/`)
 
+- **Modules:** `mod.rs` (state, library, undo, clipboard, keys, top bar, filmstrip),
+  `view.rs` (canvas, layers, crop and mask tools), `panels.rs` (right panel),
+  `export_ui.rs` (dialog, size estimate, export thread), `widgets.rs` (slider, histogram,
+  color wheel), `theme.rs` (fonts, colors, logo).
 - **Single `LjosApp` state.** It holds the photos list, current settings plus last-saved
-  copy, the tool (`None` | `Crop` | `WbPicker`), the current drag, a source cache (3
-  `Arc<Source>`), and the last shown render.
+  copy, per-photo undo/redo stacks, the settings clipboard, the tool (`None` | `Crop` |
+  `WbPicker`), a source cache (3 `Arc<Source>`) and the `View`.
+- **Undo.** A step is committed when the settings differ from the last step, no button
+  is held and 300 ms passed since the last change (so a slider drag is one step), and
+  before undo/redo, paste and photo switches. 200 steps per photo, for the session.
+- **Copy/paste.** Ctrl+C copies the settings (also to the system clipboard as
+  `ljos-settings:<json>`, so they paste across windows); Ctrl+V applies them, keeping the
+  target's crop and rotation.
+- **Presets** (`presets.rs`). Applying one keeps the crop, rotation, masks and a manual
+  lens choice. Any later edit of the look (everything but those) turns the preset into
+  `Custom`, except with Kodak Gold 200, whose look-defining controls are locked.
+- **Monitor profile.** Detected once at start (`display_icc.rs`): Windows
+  `GetICMProfileW` on the primary monitor's DC; macOS `CGDisplayCopyColorSpace` of the
+  main display; Linux the X11 `_ICC_PROFILE` atom, then colord via `colormgr`. A profile
+  that is not matrix/TRC falls back to sRGB with a message.
 - **Threads:**
   - Loader (decode + `load_source`).
   - 3 thumbnail workers (embedded JPEG preview, 320 px).
@@ -110,8 +152,8 @@ shader.
   All of them wrap their work in `ljos::catch`, so a panic becomes an error.
 - **Autosave.** The sidecar is written 700 ms after the last edit, on photo switch and on
   exit.
-- **Preferences** live in `<config dir>/ljos/prefs.json`: display profile, monitor ICC,
-  export options.
+- **Preferences** live in `<config dir>/ljos/prefs.json`: export options, filmstrip
+  position, interface zoom.
 - **Canvas interactions:** crop overlay (handles, move, rotate outside), mask handles, WB
   picker, click to toggle Fit/100%, drag to pan. Handles are grabbed at the pointer *press
   origin*, because a drag is recognized a few px later.
@@ -120,15 +162,22 @@ shader.
 
 ## Persistence
 
-- **Sidecar**: `<raw stem>.xmp` (`xmp.rs`).
+- **Sidecar**: `<raw stem>.xmp2` (`xmp.rs`), so it never collides with Adobe's `.xmp`.
+  An Adobe `.xmp` is only read, as a fallback, when there is no `.xmp2`. Rejects move both.
   - `crs:` attributes in Lightroom's names (PV2012 tone, WB, Texture/Clarity2012/Dehaze,
     sharpening, NR, ColorGrade*, lens profile, vignette, grain) are written for interop.
-  - The full Ljós state goes into `ljos:Settings` as JSON, plus `ljos:FilmProfile`.
+  - The full Ljós state goes into `ljos:Settings` as JSON, plus `ljos:FilmProfile`, and
+    the crop in readable fields: `ljos:HasCrop`, `ljos:CropLeft/Top/Right/Bottom`
+    (fractions of the oriented frame, of the crop's axis-aligned bounds when rotated),
+    `ljos:CropAngle`, `ljos:QuarterTurns`.
   - On read, `ljos:Settings` wins. Without it, `crs:` fields are imported, so a
     Lightroom-edited raw opens with its basic settings.
   - An existing sidecar is spliced, never regenerated. See the invariants in CLAUDE.md.
 - **Exports:** EXIF (kamadak experimental writer) and an embedded ICC profile.
-  - JPEG: mozjpeg, progressive, optimized, 4:4:4 by default.
+  - JPEG: mozjpeg, progressive, optimized Huffman tables and scans, trellis; 4:2:0 by
+    default (4:4:4 optional).
+  - The dialog estimates the file size: five 320 px patches are rendered at export
+    scale (Full quality), encoded, and their bytes per pixel extrapolated.
   - TIFF: 16-bit, deflate.
   - PNG: 16-bit.
 
@@ -136,5 +185,5 @@ shader.
 
 - **Source:** rgba16f at 8 B/px plus mips, about 256 MB per 24 MP photo. Three are cached.
 - **Load peak:** demosaic temporaries are about 32 B/px.
-- **Not yet done:** rendering only the viewport at 100%, and evicting thumbnails. See
-  status.md.
+- **Full-quality tiles:** about 8 intermediate rgba16f textures of a tile with margins.
+- **Not yet done:** evicting thumbnails. See status.md.

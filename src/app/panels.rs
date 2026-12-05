@@ -1,278 +1,340 @@
-//! The editing panels on the right side.
+//! The editing panel on the right: histogram, presets, then the controls in sections
+//! separated by rules (no headers, nothing collapses). Main sliders are larger;
+//! secondary ones (refinements of the slider above) are smaller and indented.
+//!
+//! With the Kodak Gold 200 preset, the controls that would leave the look are locked
+//! (Reset or Auto are the way out); exposure, white balance, grain, sharpening, noise
+//! reduction, lens corrections, vignette and crop stay free.
+//!
+//! Holding Alt over a control shows what it affects: clipping for exposure, highlights,
+//! whites (highlights) and shadows, blacks (shadows); luminance for sharpening and
+//! noise reduction, the edge mask for sharpening masking; the selected range for HSL
+//! points; the mask for mask controls.
 
-use eframe::egui::{self, CollapsingHeader, RichText};
+use eframe::egui::{self, RichText};
+use egui_phosphor::regular as ph;
 
-use super::widgets::{self, slider};
-use super::{LjosApp, Tool};
-use crate::color::OutputSpace;
-use crate::export::Format;
+use super::widgets::{self, Slider, SliderOut};
+use super::{LjosApp, Tool, theme};
 use crate::geometry;
-use crate::settings::{FilmProfile, HslPoint, LocalAdjust, Mask, MaskShape, Settings, WbMode, MAX_HSL_POINTS, MAX_MASKS};
+use crate::settings::{FilmProfile, HslPoint, Mask, MaskShape, Preset, Settings, WbMode, MAX_HSL_POINTS, MAX_MASKS};
 
-fn header(title: &str, open: bool) -> CollapsingHeader<'_> {
-    CollapsingHeader::new(RichText::new(title).strong()).default_open(open)
+/// Overlay modes (see `RenderOpts::overlay`).
+const HIGHLIGHTS: (u32, u32) = (3, 0);
+const SHADOWS: (u32, u32) = (4, 0);
+const LUMINANCE: (u32, u32) = (5, 0);
+const EDGES: (u32, u32) = (6, 0);
+
+/// Collects the Alt view requested by the hovered control.
+struct Alt {
+    held: bool,
+    req: Option<(u32, u32)>,
 }
 
-pub fn edit_panels(app: &mut LjosApp, ui: &mut egui::Ui) {
-    let before = app.settings.clone();
-    ui.add_space(4.0);
-    profile(app, ui);
-    basic(app, ui);
-    hsl(app, ui);
-    grading(app, ui);
-    detail(app, ui);
-    optics(app, ui);
-    effects(app, ui);
-    geometry_panel(app, ui);
-    masks(app, ui);
-    export_panel(app, ui);
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        if ui.button("Reset all").on_hover_text("Reset every setting of this photo").clicked() {
-            app.settings = Settings::default();
-            app.selected_mask = None;
-            app.hsl_overlay = None;
+impl Alt {
+    fn on(&mut self, o: &SliderOut, mode: (u32, u32)) {
+        if self.held && o.hot {
+            self.req = Some(mode);
         }
-    });
-    if app.settings != before {
-        app.edited();
     }
 }
 
-fn profile(app: &mut LjosApp, ui: &mut egui::Ui) {
-    header("Profile", true).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Film");
-            let s = &mut app.settings;
-            let name = |f: FilmProfile| match f {
-                FilmProfile::None => "None (reference)",
-                FilmProfile::KodakGold200 => "Kodak Gold 200",
-            };
-            let old = s.film;
-            egui::ComboBox::from_id_salt("film").selected_text(name(s.film)).show_ui(ui, |ui| {
-                for f in [FilmProfile::None, FilmProfile::KodakGold200] {
-                    ui.selectable_value(&mut s.film, f, name(f));
-                }
-            });
-            if s.film != old {
-                crate::film::apply_profile_effects(old, s.film, &mut s.effects);
-            }
-        });
-        if app.settings.film == FilmProfile::KodakGold200 {
-            ui.weak("Simulated from Kodak datasheet data (spektrafilm): film + Portra Endura print. Replaces the tone curve; sets grain and glow (halation).");
-        }
+pub fn edit_panels(app: &mut LjosApp, ui: &mut egui::Ui) {
+    let mut alt = Alt { held: ui.input(|i| i.modifiers.alt), req: None };
+    ui.add_space(2.0);
+    histogram(app, ui);
+    widgets::rule(ui);
+    presets(app, ui);
+    widgets::rule(ui);
+    white_balance(app, ui);
+    widgets::rule(ui);
+    tone(app, ui, &mut alt);
+    widgets::rule(ui);
+    presence(app, ui);
+    widgets::rule(ui);
+    hsl(app, ui, &mut alt);
+    widgets::rule(ui);
+    grading(app, ui);
+    widgets::rule(ui);
+    detail(app, ui, &mut alt);
+    widgets::rule(ui);
+    optics(app, ui);
+    widgets::rule(ui);
+    effects(app, ui);
+    widgets::rule(ui);
+    geometry_panel(app, ui);
+    widgets::rule(ui);
+    masks(app, ui, &mut alt);
+    ui.add_space(12.0);
+    app.alt_view = alt.req;
+}
+
+fn film(app: &LjosApp) -> bool {
+    app.settings.film != FilmProfile::None
+}
+
+fn histogram(app: &mut LjosApp, ui: &mut egui::Ui) {
+    widgets::histogram(ui, app.view.hist.as_deref(), 86.0);
+    let Some(src) = app.source() else { return };
+    let m = &src.meta;
+    let mut parts = Vec::new();
+    if let Some(iso) = m.iso {
+        parts.push(format!("ISO {iso}"));
+    }
+    if let Some(f) = m.focal_length {
+        parts.push(format!("{f:.0} mm"));
+    }
+    if let Some(a) = m.fnumber {
+        parts.push(format!("ƒ/{a:.1}"));
+    }
+    if let Some((n, d)) = m.exposure_time {
+        parts.push(if n >= d { format!("{:.1} s", n as f32 / d as f32) } else { format!("1/{:.0} s", d as f32 / n as f32) });
+    }
+    ui.vertical_centered(|ui| {
+        let r = ui.label(RichText::new(parts.join("   ")).size(11.0).color(theme::TEXT_WEAK));
+        let name = app.current_photo().map(|p| p.name.clone()).unwrap_or_default();
+        r.on_hover_text(format!("{name}\n{} {}\n{}\n{} × {} px", m.make, m.model, m.lens, src.w, src.h));
     });
 }
 
-fn basic(app: &mut LjosApp, ui: &mut egui::Ui) {
+fn presets(app: &mut LjosApp, ui: &mut egui::Ui) {
     let src = app.source();
-    header("Basic", true).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.label("White balance");
-            let b = &mut app.settings.basic;
-            let label = |m: WbMode| match m {
-                WbMode::AsShot => "As Shot",
-                WbMode::Auto => "Auto",
-                WbMode::Custom => "Custom",
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        for p in Preset::CHOOSABLE {
+            let (icon, label, tip) = match p {
+                Preset::Reset => (ph::ARROW_COUNTER_CLOCKWISE, "Reset", "Camera default: as-shot white balance, everything else at zero"),
+                Preset::Auto => (ph::MAGIC_WAND, "Auto", "Clean starting point: auto white balance, tone and noise reduction, lens and chromatic aberration corrections"),
+                _ => (ph::FILM_STRIP, "Gold 200", "Kodak Gold 200 (from datasheet data): film tones and grain, auto white balance, lens corrections.\nThe controls that would leave the look are locked; Reset or Auto unlock them."),
             };
-            let old = b.wb_mode;
-            egui::ComboBox::from_id_salt("wb").selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
-                for m in [WbMode::AsShot, WbMode::Auto, WbMode::Custom] {
-                    ui.selectable_value(&mut b.wb_mode, m, label(m));
-                }
-            });
-            if b.wb_mode == WbMode::Custom && old != WbMode::Custom
-                && let Some(src) = &src
-            {
-                let mut tmp = app.settings.clone();
-                tmp.basic.wb_mode = old;
-                let (t, tint) = src.temp_tint(&tmp);
-                app.settings.basic.temperature = t.round() as f32;
-                app.settings.basic.tint = tint.round() as f32;
+            let on = app.settings.preset == p;
+            let text = RichText::new(format!("{icon} {label}")).size(12.5);
+            if ui.add(egui::Button::selectable(on, text)).on_hover_text(tip).clicked() {
+                app.settings = crate::presets::apply(p, src.as_deref(), &app.settings);
+                app.preset_applied = true;
+                app.selected_hsl = None;
+                app.hsl_show = None;
             }
-            let picking = app.tool == Tool::WbPicker;
-            if ui.selectable_label(picking, "Pick").on_hover_text("Click a neutral area in the photo").clicked() {
-                app.tool = if picking { Tool::None } else { Tool::WbPicker };
-            }
-        });
-        // Temperature / tint show the effective values; moving them switches to Custom.
-        let (t0, ti0) = match (&src, app.settings.basic.wb_mode) {
-            (_, WbMode::Custom) | (None, _) => (app.settings.basic.temperature, app.settings.basic.tint),
-            (Some(src), _) => {
-                let (t, ti) = src.temp_tint(&app.settings);
-                (t as f32, ti as f32)
-            }
-        };
-        let (t0, ti0) = (t0.round(), ti0.round());
-        let (mut t, mut tint) = (t0, ti0);
-        // Double-clicking either label goes back to the as-shot white balance.
-        let mut reset = false;
-        let r1 = ui
-            .horizontal(|ui| {
-                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Temperature").sense(egui::Sense::click()));
-                reset |= lab.on_hover_text("Double-click to reset").double_clicked();
-                ui.add(egui::Slider::new(&mut t, 2000.0..=50000.0).logarithmic(true).suffix(" K").max_decimals(0))
-            })
-            .inner;
-        let r2 = ui
-            .horizontal(|ui| {
-                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Tint").sense(egui::Sense::click()));
-                reset |= lab.on_hover_text("Double-click to reset").double_clicked();
-                ui.add(egui::Slider::new(&mut tint, -150.0..=150.0).clamping(egui::SliderClamping::Always))
-            })
-            .inner;
-        if reset {
-            app.settings.basic.wb_mode = WbMode::AsShot;
-        } else if (r1.changed() || r2.changed()) && ((t - t0).abs() >= 1.0 || (tint - ti0).abs() >= 1.0) {
-            // Sliders may re-round the value on their own; only real moves switch to Custom.
-            let b = &mut app.settings.basic;
-            b.wb_mode = WbMode::Custom;
-            b.temperature = t.round();
-            b.tint = tint.round();
         }
-        ui.separator();
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Tone").weak());
-            if ui.button("Auto").on_hover_text("Automatic exposure, contrast and tone").clicked()
-                && let Some(src) = &src
-            {
-                crate::auto::auto_tone(src, &mut app.settings);
-            }
-        });
-        let b = &mut app.settings.basic;
-        let r = ui
-            .horizontal(|ui| {
-                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Exposure").sense(egui::Sense::click()));
-                let mut r = ui.add(egui::Slider::new(&mut b.exposure, -5.0..=5.0).step_by(0.01).fixed_decimals(2));
-                if lab.double_clicked() {
-                    b.exposure = 0.0;
-                    r.mark_changed();
-                }
-                r
-            })
-            .inner;
-        let _ = r;
-        slider(ui, "Contrast", &mut b.contrast, -100.0..=100.0, 0.0);
-        slider(ui, "Highlights", &mut b.highlights, -100.0..=100.0, 0.0);
-        slider(ui, "Shadows", &mut b.shadows, -100.0..=100.0, 0.0);
-        slider(ui, "Whites", &mut b.whites, -100.0..=100.0, 0.0);
-        slider(ui, "Blacks", &mut b.blacks, -100.0..=100.0, 0.0);
-        ui.separator();
-        slider(ui, "Texture", &mut b.texture, -100.0..=100.0, 0.0);
-        slider(ui, "Clarity", &mut b.clarity, -100.0..=100.0, 0.0);
-        slider(ui, "Dehaze", &mut b.dehaze, -100.0..=100.0, 0.0);
+        if app.settings.preset == Preset::Custom {
+            ui.add_space(2.0);
+            ui.label(RichText::new("Custom").italics().size(12.0).color(theme::ACCENT))
+                .on_hover_text("Edited by hand: choose a preset to start over");
+        }
     });
 }
 
-fn hsl(app: &mut LjosApp, ui: &mut egui::Ui) {
-    header("HSL points", false).show(ui, |ui| {
+fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
+    let src = app.source();
+    ui.horizontal(|ui| {
+        let b = &mut app.settings.basic;
+        let label = |m: WbMode| match m {
+            WbMode::AsShot => "As Shot",
+            WbMode::Auto => "Auto",
+            WbMode::Custom => "Custom",
+        };
+        ui.label(RichText::new(ph::THERMOMETER).size(16.0).color(theme::TEXT_WEAK)).on_hover_text("White balance");
+        egui::ComboBox::from_id_salt("wb").width(120.0).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
+            // Custom is where the sliders and the eyedropper lead, not a choice.
+            for m in [WbMode::AsShot, WbMode::Auto] {
+                ui.selectable_value(&mut b.wb_mode, m, label(m));
+            }
+        });
+        let picking = app.tool == Tool::WbPicker;
+        if widgets::icon_toggle(ui, picking, ph::EYEDROPPER, "Click a neutral area of the photo").clicked() {
+            app.tool = if picking { Tool::None } else { Tool::WbPicker };
+        }
+    });
+    // Temperature / tint show the effective values; moving them switches to Custom.
+    let (t0, ti0) = match (&src, app.settings.basic.wb_mode) {
+        (_, WbMode::Custom) | (None, _) => (app.settings.basic.temperature, app.settings.basic.tint),
+        (Some(src), _) => {
+            let (t, ti) = src.temp_tint(&app.settings);
+            (t as f32, ti as f32)
+        }
+    };
+    let (t0, ti0) = (t0.round(), ti0.round());
+    let (mut t, mut tint) = (t0, ti0);
+    // Double-clicking a label goes back to the as-shot white balance.
+    const RESET: f32 = -1.0e6;
+    let r1 = Slider::new("Temperature", &mut t, 2000.0..=50000.0, RESET).logarithmic().suffix(" K").show(ui);
+    let r2 = Slider::new("Tint", &mut tint, -150.0..=150.0, RESET).show(ui);
+    if t == RESET || tint == RESET {
+        app.settings.basic.wb_mode = WbMode::AsShot;
+    } else if (r1.resp.changed() || r2.resp.changed()) && ((t - t0).abs() >= 1.0 || (tint - ti0).abs() >= 1.0) {
+        // Sliders may re-round the value on their own; only real moves switch to Custom.
+        let b = &mut app.settings.basic;
+        b.wb_mode = WbMode::Custom;
+        b.temperature = t.round();
+        b.tint = tint.round();
+    }
+}
+
+fn tone(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
+    let lock = film(app);
+    let b = &mut app.settings.basic;
+    let o = Slider::new("Exposure", &mut b.exposure, -5.0..=5.0, 0.0).decimals(2).show(ui);
+    alt.on(&o, HIGHLIGHTS);
+    let o = Slider::new("Contrast", &mut b.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    let _ = o;
+    let o = Slider::new("Highlights", &mut b.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    alt.on(&o, HIGHLIGHTS);
+    let o = Slider::new("Shadows", &mut b.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    alt.on(&o, SHADOWS);
+    let o = Slider::new("Whites", &mut b.whites, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    alt.on(&o, HIGHLIGHTS);
+    let o = Slider::new("Blacks", &mut b.blacks, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    alt.on(&o, SHADOWS);
+}
+
+fn presence(app: &mut LjosApp, ui: &mut egui::Ui) {
+    let lock = film(app);
+    let b = &mut app.settings.basic;
+    Slider::new("Texture", &mut b.texture, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    Slider::new("Clarity", &mut b.clarity, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    Slider::new("Dehaze", &mut b.dehaze, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    Slider::new("Vibrance", &mut b.vibrance, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    Slider::new("Saturation", &mut b.saturation, -100.0..=100.0, 0.0).locked(lock).show(ui);
+}
+
+fn hsl_swatch(p: &HslPoint) -> egui::Color32 {
+    let h = p.hue.to_radians();
+    widgets::color32(widgets::oklab_to_srgb(p.lum, 0.25 * p.sat * h.cos(), 0.25 * p.sat * h.sin()))
+}
+
+fn hsl(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
+    let lock = film(app);
+    ui.add_enabled_ui(!lock, |ui| {
         ui.horizontal(|ui| {
-            if ui.add_enabled(app.settings.hsl.len() < MAX_HSL_POINTS, egui::Button::new("+ Add point")).clicked() {
-                app.settings.hsl.push(HslPoint::default());
-            }
-            if ui.add_enabled(!app.settings.hsl.is_empty(), egui::Button::new("Remove all")).clicked() {
-                app.settings.hsl.clear();
-                app.hsl_overlay = None;
-            }
+            ui.label(RichText::new("HSL").color(theme::TEXT_WEAK)).on_hover_text("Color adjustments on ranges of hue, saturation and lightness");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add_enabled_ui(app.settings.hsl.len() < MAX_HSL_POINTS, |ui| widgets::icon_button(ui, ph::PLUS, "Add a color point")).inner.clicked() {
+                    app.settings.hsl.push(HslPoint::default());
+                    app.selected_hsl = Some(app.settings.hsl.len() - 1);
+                }
+            });
         });
         let mut remove = None;
         for i in 0..app.settings.hsl.len() {
-            let p = &mut app.settings.hsl[i];
-            let id = ui.make_persistent_id(("hslpt", i));
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true)
-                .show_header(ui, |ui| {
-                    let sw = widgets::color32(widgets::oklab_to_srgb(
-                        p.lum,
-                        0.25 * p.sat * p.hue.to_radians().cos(),
-                        0.25 * p.sat * p.hue.to_radians().sin(),
-                    ));
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 3.0, sw);
-                    ui.checkbox(&mut p.enabled, format!("Point {}", i + 1));
-                    let showing = app.hsl_overlay == Some(i);
-                    if ui.selectable_label(showing, "Show").on_hover_text("Show the affected area").clicked() {
-                        app.hsl_overlay = if showing { None } else { Some(i) };
-                    }
-                    if ui.button("×").on_hover_text("Remove point").clicked() {
+            let sel = app.selected_hsl == Some(i);
+            ui.horizontal(|ui| {
+                let p = &mut app.settings.hsl[i];
+                let (r, _) = ui.allocate_exact_size(egui::vec2(14.0, 14.0), egui::Sense::hover());
+                ui.painter().rect_filled(r, 7.0, hsl_swatch(p));
+                ui.checkbox(&mut p.enabled, "");
+                if ui.selectable_label(sel, format!("Point {}", i + 1)).clicked() {
+                    app.selected_hsl = if sel { None } else { Some(i) };
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, ph::X, "Remove").clicked() {
                         remove = Some(i);
                     }
-                })
-                .body(|ui| {
-                    let p = &mut app.settings.hsl[i];
-                    let d = HslPoint::default();
-                    ui.label(RichText::new("Center").weak());
-                    slider(ui, "Hue", &mut p.hue, 0.0..=360.0, d.hue);
-                    slider(ui, "Saturation", &mut p.sat, 0.0..=1.0, d.sat);
-                    slider(ui, "Lightness", &mut p.lum, 0.0..=1.0, d.lum);
-                    ui.label(RichText::new("Width (gaussian)").weak());
-                    slider(ui, "Hue width", &mut p.q_hue, 2.0..=120.0, d.q_hue);
-                    slider(ui, "Sat width", &mut p.q_sat, 0.02..=1.0, d.q_sat);
-                    slider(ui, "Light width", &mut p.q_lum, 0.02..=1.0, d.q_lum);
-                    ui.label(RichText::new("Adjustment").weak());
-                    slider(ui, "Δ Hue", &mut p.d_hue, -60.0..=60.0, 0.0);
-                    slider(ui, "Δ Saturation", &mut p.d_sat, -100.0..=100.0, 0.0);
-                    slider(ui, "Δ Lightness", &mut p.d_lum, -100.0..=100.0, 0.0);
+                    let showing = app.hsl_show == Some(i);
+                    if widgets::icon_toggle(ui, showing, ph::EYE, "Show the affected colors (or hold Alt over its sliders)").clicked() {
+                        app.hsl_show = if showing { None } else { Some(i) };
+                    }
                 });
+            });
         }
         if let Some(i) = remove {
             app.settings.hsl.remove(i);
-            app.hsl_overlay = None;
+            app.selected_hsl = None;
+            app.hsl_show = None;
+        }
+        if let Some(i) = app.selected_hsl
+            && let Some(p) = app.settings.hsl.get_mut(i)
+        {
+            let d = HslPoint::default();
+            let mode = (2, i as u32);
+            let mut s = |o: SliderOut| alt.on(&o, mode);
+            s(Slider::new("Hue shift", &mut p.d_hue, -60.0..=60.0, 0.0).suffix("°").show(ui));
+            s(Slider::new("Saturation", &mut p.d_sat, -100.0..=100.0, 0.0).show(ui));
+            s(Slider::new("Lightness", &mut p.d_lum, -100.0..=100.0, 0.0).show(ui));
+            s(Slider::new("Hue", &mut p.hue, 0.0..=360.0, d.hue).suffix("°").secondary().show(ui));
+            s(Slider::new("Hue range", &mut p.q_hue, 2.0..=120.0, d.q_hue).suffix("°").secondary().show(ui));
+            s(Slider::new("Chroma", &mut p.sat, 0.0..=1.0, d.sat).decimals(2).secondary().show(ui));
+            s(Slider::new("Chroma range", &mut p.q_sat, 0.02..=1.0, d.q_sat).decimals(2).secondary().show(ui));
+            s(Slider::new("Light", &mut p.lum, 0.0..=1.0, d.lum).decimals(2).secondary().show(ui));
+            s(Slider::new("Light range", &mut p.q_lum, 0.02..=1.0, d.q_lum).decimals(2).secondary().show(ui));
         }
     });
 }
 
 fn grading(app: &mut LjosApp, ui: &mut egui::Ui) {
-    header("Color grading", false).show(ui, |ui| {
+    let lock = film(app);
+    ui.add_enabled_ui(!lock, |ui| {
         let g = &mut app.settings.grading;
         ui.columns(3, |cols| {
             for (ui, (name, w)) in cols.iter_mut().zip([("Shadows", &mut g.shadows), ("Midtones", &mut g.midtones), ("Highlights", &mut g.highlights)]) {
                 ui.vertical_centered(|ui| {
-                    ui.label(name);
-                    let size = (ui.available_width() - 4.0).clamp(60.0, 110.0);
-                    widgets::color_wheel(ui, &mut w.hue, &mut w.sat, size);
-                    ui.add(egui::DragValue::new(&mut w.lum).range(-100.0..=100.0).prefix("Lum "));
-                    ui.weak(format!("{:.0}° {:.0}", w.hue, w.sat));
+                    let size = (ui.available_width() - 4.0).clamp(60.0, 104.0);
+                    widgets::color_wheel(ui, &mut w.hue, &mut w.sat, size).on_hover_text(format!("{name} color"));
+                    ui.add(egui::DragValue::new(&mut w.lum).range(-100.0..=100.0).speed(0.5).fixed_decimals(0))
+                        .on_hover_text(format!("{name} luminance"));
                 });
             }
         });
-        slider(ui, "Blending", &mut g.blending, 0.0..=100.0, 50.0);
-        slider(ui, "Balance", &mut g.balance, -100.0..=100.0, 0.0);
+        Slider::new("Blending", &mut g.blending, 0.0..=100.0, 50.0).secondary().show(ui);
+        Slider::new("Balance", &mut g.balance, -100.0..=100.0, 0.0).secondary().show(ui);
     });
 }
 
-fn detail(app: &mut LjosApp, ui: &mut egui::Ui) {
-    header("Detail", false).show(ui, |ui| {
-        let d = &mut app.settings.detail;
-        let def = crate::settings::Detail::default();
-        ui.label(RichText::new("Sharpening").weak());
-        slider(ui, "Amount", &mut d.sharpen_amount, 0.0..=150.0, def.sharpen_amount);
-        slider(ui, "Radius", &mut d.sharpen_radius, 0.5..=3.0, def.sharpen_radius);
-        slider(ui, "Detail", &mut d.sharpen_detail, 0.0..=100.0, def.sharpen_detail);
-        slider(ui, "Masking", &mut d.sharpen_masking, 0.0..=100.0, def.sharpen_masking);
-        ui.label(RichText::new("Noise reduction").weak());
-        slider(ui, "Luminance", &mut d.nr_luma, 0.0..=100.0, def.nr_luma);
-        slider(ui, "Lum. detail", &mut d.nr_luma_detail, 0.0..=100.0, def.nr_luma_detail);
-        slider(ui, "Color", &mut d.nr_chroma, 0.0..=100.0, def.nr_chroma);
-        slider(ui, "Color detail", &mut d.nr_chroma_detail, 0.0..=100.0, def.nr_chroma_detail);
-        ui.weak("Inspect noise reduction and sharpening at 100% (Z).");
-    });
+fn detail(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
+    let d = &mut app.settings.detail;
+    let def = crate::settings::Detail::default();
+    let o = Slider::new("Sharpening", &mut d.sharpen_amount, 0.0..=150.0, def.sharpen_amount).show(ui);
+    alt.on(&o, LUMINANCE);
+    let o = Slider::new("Radius", &mut d.sharpen_radius, 0.5..=3.0, def.sharpen_radius).decimals(1).secondary().show(ui);
+    alt.on(&o, LUMINANCE);
+    let o = Slider::new("Detail", &mut d.sharpen_detail, 0.0..=100.0, def.sharpen_detail).secondary().show(ui);
+    alt.on(&o, LUMINANCE);
+    let o = Slider::new("Masking", &mut d.sharpen_masking, 0.0..=100.0, def.sharpen_masking).secondary().show(ui);
+    alt.on(&o, EDGES);
+    ui.add_space(4.0);
+    let o = Slider::new("Noise", &mut d.nr_luma, 0.0..=100.0, def.nr_luma).show(ui);
+    alt.on(&o, LUMINANCE);
+    let o = Slider::new("Detail", &mut d.nr_luma_detail, 0.0..=100.0, def.nr_luma_detail).secondary().show(ui);
+    alt.on(&o, LUMINANCE);
+    Slider::new("Color noise", &mut d.nr_chroma, 0.0..=100.0, def.nr_chroma).show(ui);
+    Slider::new("Detail", &mut d.nr_chroma_detail, 0.0..=100.0, def.nr_chroma_detail).secondary().show(ui);
 }
 
 fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
     let src = app.source();
-    header("Optics", false).show(ui, |ui| {
-        let o = &mut app.settings.optics;
-        ui.checkbox(&mut o.enable_profile, "Enable lens profile corrections");
-        ui.checkbox(&mut o.remove_ca, "Remove chromatic aberration");
-        if let Some(src) = &src {
-            let cam = crate::lens::find_camera(&src.meta.make, &src.meta.model);
-            let current = match app.lens.as_ref() {
-                Some(l) => l.lens.clone(),
-                None => "No profile".into(),
-            };
-            ui.horizontal(|ui| {
-                ui.label("Lens");
-                egui::ComboBox::from_id_salt("lens").width(230.0).height(320.0).selected_text(&current).show_ui(ui, |ui| {
+    let lens_name = app.lens().map(|l| l.lens.clone());
+    let mut tip = String::from("Lens data: lensfun database (CC BY-SA 3.0)");
+    if let Some(l) = app.lens() {
+        let mut has = vec![];
+        if l.distortion.is_some() {
+            has.push("distortion");
+        }
+        if l.tca.is_some() {
+            has.push("chromatic aberration");
+        }
+        if l.vignetting.is_some() {
+            has.push("vignetting");
+        }
+        tip = format!("Profile corrects {}.\n{tip}", has.join(", "));
+    }
+    let o = &mut app.settings.optics;
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut o.enable_profile, "Lens profile");
+        ui.checkbox(&mut o.remove_ca, "Fringing").on_hover_text("Remove chromatic aberration");
+    });
+    if let Some(src) = &src {
+        let cam = crate::lens::find_camera(&src.meta.make, &src.meta.model);
+        let current = match (&lens_name, cam) {
+            (Some(l), _) => l.clone(),
+            (None, None) => format!("{} {}: not in the lens database", src.meta.make, src.meta.model),
+            (None, Some(_)) => "No lens profile".into(),
+        };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(ph::APERTURE).size(15.0).color(theme::TEXT_WEAK));
+            egui::ComboBox::from_id_salt("lens")
+                .width(ui.available_width() - 6.0)
+                .height(320.0)
+                .selected_text(&current)
+                .show_ui(ui, |ui| {
                     if ui.selectable_label(o.lens_override.is_empty(), "Automatic (from EXIF)").clicked() {
                         o.lens_override.clear();
                     }
@@ -282,56 +344,40 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
                             o.lens_override = l.model.clone();
                         }
                     }
-                });
-            });
-            match (cam, app.lens.as_ref()) {
-                (None, _) => {
-                    ui.weak(format!("Camera {} {} is not in the lens database.", src.meta.make, src.meta.model));
-                }
-                (_, Some(l)) => {
-                    let mut has = vec![];
-                    if l.distortion.is_some() {
-                        has.push("distortion");
-                    }
-                    if l.tca.is_some() {
-                        has.push("chromatic aberration");
-                    }
-                    if l.vignetting.is_some() {
-                        has.push("vignetting");
-                    }
-                    ui.weak(format!("Profile: {}", has.join(", ")));
-                }
-                _ => {}
-            }
-        }
-        let o = &mut app.settings.optics;
-        slider(ui, "Distortion", &mut o.distortion, 0.0..=200.0, 100.0);
-        slider(ui, "Vignetting", &mut o.vignetting, 0.0..=200.0, 100.0);
-        ui.weak("Lens data: lensfun database (CC BY-SA 3.0).");
+                })
+                .response
+                .on_hover_text(&tip);
+        });
+    }
+    let o = &mut app.settings.optics;
+    let on = o.enable_profile;
+    ui.add_enabled_ui(on, |ui| {
+        Slider::new("Distortion", &mut o.distortion, 0.0..=200.0, 100.0).secondary().show(ui);
+        Slider::new("Vignetting", &mut o.vignetting, 0.0..=200.0, 100.0).secondary().show(ui);
     });
 }
 
 fn effects(app: &mut LjosApp, ui: &mut egui::Ui) {
-    header("Effects", false).show(ui, |ui| {
-        let e = &mut app.settings.effects;
-        let d = crate::settings::Effects::default();
-        ui.label(RichText::new("Post-crop vignette").weak());
-        slider(ui, "Amount", &mut e.vignette_amount, -100.0..=100.0, 0.0);
-        slider(ui, "Midpoint", &mut e.vignette_midpoint, 0.0..=100.0, d.vignette_midpoint);
-        slider(ui, "Roundness", &mut e.vignette_roundness, -100.0..=100.0, 0.0);
-        slider(ui, "Feather", &mut e.vignette_feather, 0.0..=100.0, d.vignette_feather);
-        slider(ui, "Highlights", &mut e.vignette_highlights, 0.0..=100.0, 0.0);
-        ui.label(RichText::new("Grain").weak());
-        slider(ui, "Amount", &mut e.grain_amount, 0.0..=100.0, 0.0);
-        slider(ui, "Size", &mut e.grain_size, 0.0..=100.0, d.grain_size);
-        slider(ui, "Roughness", &mut e.grain_roughness, 0.0..=100.0, d.grain_roughness);
-        slider(ui, "Color", &mut e.grain_color, 0.0..=100.0, d.grain_color);
-        ui.label(RichText::new("Glow").weak());
-        slider(ui, "Amount", &mut e.glow_amount, 0.0..=100.0, 0.0);
-        slider(ui, "Size", &mut e.glow_size, 0.0..=100.0, d.glow_size);
-        slider(ui, "Threshold", &mut e.glow_threshold, 0.0..=100.0, d.glow_threshold);
-        slider(ui, "Warmth", &mut e.glow_warmth, 0.0..=100.0, d.glow_warmth);
-    });
+    let lock = film(app);
+    let e = &mut app.settings.effects;
+    let d = crate::settings::Effects::default();
+    Slider::new("Vignette", &mut e.vignette_amount, -100.0..=100.0, 0.0).show(ui);
+    Slider::new("Midpoint", &mut e.vignette_midpoint, 0.0..=100.0, d.vignette_midpoint).secondary().show(ui);
+    Slider::new("Roundness", &mut e.vignette_roundness, -100.0..=100.0, 0.0).secondary().show(ui);
+    Slider::new("Feather", &mut e.vignette_feather, 0.0..=100.0, d.vignette_feather).secondary().show(ui);
+    Slider::new("Highlights", &mut e.vignette_highlights, 0.0..=100.0, 0.0).secondary().show(ui);
+    ui.add_space(4.0);
+    // Grain stays free with the film look (its starting value is the film's).
+    let gdef = if lock { crate::film::KODAK_GOLD_200_GRAIN } else { 0.0 };
+    Slider::new("Grain", &mut e.grain_amount, 0.0..=100.0, gdef).show(ui);
+    Slider::new("Size", &mut e.grain_size, 0.0..=100.0, d.grain_size).secondary().show(ui);
+    Slider::new("Roughness", &mut e.grain_roughness, 0.0..=100.0, d.grain_roughness).secondary().show(ui);
+    Slider::new("Color", &mut e.grain_color, 0.0..=100.0, d.grain_color).secondary().show(ui);
+    ui.add_space(4.0);
+    Slider::new("Glow", &mut e.glow_amount, 0.0..=100.0, 0.0).locked(lock).show(ui);
+    Slider::new("Size", &mut e.glow_size, 0.0..=100.0, d.glow_size).secondary().locked(lock).show(ui);
+    Slider::new("Threshold", &mut e.glow_threshold, 0.0..=100.0, d.glow_threshold).secondary().locked(lock).show(ui);
+    Slider::new("Warmth", &mut e.glow_warmth, 0.0..=100.0, d.glow_warmth).secondary().locked(lock).show(ui);
 }
 
 const ASPECTS: [(&str, f32); 9] = [
@@ -377,86 +423,66 @@ fn geometry_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
     let Some(src) = app.source() else { return };
     let (ow, oh) = src.oriented_size(app.settings.geometry.quarter_turns);
     let (ow, oh) = (ow as f32, oh as f32);
-    header("Crop & rotate", false).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            let on = app.tool == Tool::Crop;
-            if ui.selectable_label(on, "Crop tool (C)").clicked() {
-                app.tool = if on { Tool::None } else { Tool::Crop };
-            }
-            if ui.button("Reset crop").clicked() {
-                let q = app.settings.geometry.quarter_turns;
-                app.settings.geometry = crate::settings::Geometry { quarter_turns: q, ..Default::default() };
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Rotate 90°");
-            if ui.button("Left").clicked() {
-                rotate_quarter(&mut app.settings, false, ow, oh);
-            }
-            if ui.button("Right").clicked() {
-                rotate_quarter(&mut app.settings, true, ow, oh);
-            }
-        });
+    ui.horizontal(|ui| {
+        let on = app.tool == Tool::Crop;
+        if widgets::icon_toggle(ui, on, ph::CROP, "Crop and straighten (C).\nDrag outside the frame to rotate.").clicked() {
+            app.toggle_crop();
+        }
+        if widgets::icon_button(ui, ph::ARROW_ARC_LEFT, "Rotate left").clicked() {
+            rotate_quarter(&mut app.settings, false, ow, oh);
+        }
+        if widgets::icon_button(ui, ph::ARROW_ARC_RIGHT, "Rotate right").clicked() {
+            rotate_quarter(&mut app.settings, true, ow, oh);
+        }
         let g = &mut app.settings.geometry;
         let cur = ASPECTS
             .iter()
             .find(|(_, a)| (*a > 0.0 && (g.aspect - a).abs() < 1e-3) || (*a == 0.0 && g.aspect == 0.0))
             .map(|(n, _)| n.to_string())
             .unwrap_or_else(|| if (g.aspect - ow / oh).abs() < 1e-3 { "Original".into() } else { format!("{:.3}", g.aspect) });
-        ui.horizontal(|ui| {
-            ui.label("Aspect");
-            egui::ComboBox::from_id_salt("aspect").selected_text(cur).show_ui(ui, |ui| {
-                for (name, a) in ASPECTS {
-                    if ui.selectable_label(false, name).clicked() {
-                        let a = if a < 0.0 { ow / oh } else { a };
-                        geometry::set_aspect(g, a, ow, oh);
-                    }
+        egui::ComboBox::from_id_salt("aspect").width(84.0).selected_text(cur).show_ui(ui, |ui| {
+            for (name, a) in ASPECTS {
+                if ui.selectable_label(false, name).clicked() {
+                    let a = if a < 0.0 { ow / oh } else { a };
+                    geometry::set_aspect(g, a, ow, oh);
                 }
-            });
+            }
+        })
+        .response
+        .on_hover_text("Aspect ratio");
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, "Reset crop").clicked() {
+                let q = app.settings.geometry.quarter_turns;
+                app.settings.geometry = crate::settings::Geometry { quarter_turns: q, ..Default::default() };
+                app.angle_base = None;
+            }
         });
-        let mut angle = g.angle;
-        let r = ui
-            .horizontal(|ui| {
-                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Straighten").sense(egui::Sense::click()));
-                let mut r = ui.add(egui::Slider::new(&mut angle, -45.0..=45.0).step_by(0.05).suffix("°"));
-                if lab.double_clicked() {
-                    angle = 0.0;
-                    r.mark_changed();
-                }
-                r
-            })
-            .inner;
-        if r.changed() {
-            let base = app.angle_base.get_or_insert_with(|| g.clone()).clone();
-            *g = geometry::straighten(&base, angle, ow, oh);
-        }
-        if !r.dragged() && !r.has_focus() {
-            app.angle_base = None;
-        }
-        ui.weak("Straightening shrinks the crop to stay inside the photo. In the crop tool, drag outside the frame to rotate.");
     });
+    let g = &mut app.settings.geometry;
+    let mut angle = g.angle;
+    let o = Slider::new("Straighten", &mut angle, -45.0..=45.0, 0.0).decimals(2).suffix("°").show(ui);
+    if o.resp.changed() {
+        let base = app.angle_base.get_or_insert_with(|| g.clone()).clone();
+        *g = geometry::straighten(&base, angle, ow, oh);
+    }
+    if !o.hot {
+        app.angle_base = None;
+    }
 }
 
-fn masks(app: &mut LjosApp, ui: &mut egui::Ui) {
+fn masks(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
     let Some(src) = app.source() else { return };
+    let lock = film(app);
     let (ow, oh) = src.oriented_size(app.settings.geometry.quarter_turns);
     let long = ow.max(oh) as f32;
-    header("Masks", false).show(ui, |ui| {
-        let g = &app.settings.geometry;
-        let (cx, cy) = (g.crop_cx * ow as f32 / long, g.crop_cy * oh as f32 / long);
-        let size = (g.crop_w * ow as f32).min(g.crop_h * oh as f32) / long;
-        ui.horizontal(|ui| {
+    let g = app.settings.geometry.clone();
+    let (cx, cy) = (g.crop_cx * ow as f32 / long, g.crop_cy * oh as f32 / long);
+    let size = (g.crop_w * ow as f32).min(g.crop_h * oh as f32) / long;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Masks").color(theme::TEXT_WEAK));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let can = app.settings.masks.len() < MAX_MASKS;
-            if ui.add_enabled(can, egui::Button::new("+ Radial")).clicked() {
-                let n = app.settings.masks.len() + 1;
-                app.settings.masks.push(Mask {
-                    name: format!("Radial {n}"),
-                    shape: MaskShape::Radial { cx, cy, rx: size * 0.3, ry: size * 0.22, angle: 0.0, feather: 50.0, invert: false },
-                    ..Default::default()
-                });
-                app.selected_mask = Some(app.settings.masks.len() - 1);
-            }
-            if ui.add_enabled(can, egui::Button::new("+ Linear")).clicked() {
+            if ui.add_enabled_ui(can, |ui| widgets::icon_button(ui, ph::GRADIENT, "Add a linear gradient")).inner.clicked() {
                 let n = app.settings.masks.len() + 1;
                 let top = cy - g.crop_h * oh as f32 / long * 0.5;
                 app.settings.masks.push(Mask {
@@ -466,133 +492,71 @@ fn masks(app: &mut LjosApp, ui: &mut egui::Ui) {
                 });
                 app.selected_mask = Some(app.settings.masks.len() - 1);
             }
-            ui.checkbox(&mut app.show_mask_overlay, "Overlay");
-        });
-        let mut remove = None;
-        for i in 0..app.settings.masks.len() {
-            let sel = app.selected_mask == Some(i);
-            ui.horizontal(|ui| {
-                let m = &mut app.settings.masks[i];
-                ui.checkbox(&mut m.enabled, "");
-                if ui.selectable_label(sel, &m.name).clicked() {
-                    app.selected_mask = if sel { None } else { Some(i) };
+            if ui.add_enabled_ui(can, |ui| widgets::icon_button(ui, ph::CIRCLE_DASHED, "Add a radial gradient")).inner.clicked() {
+                let n = app.settings.masks.len() + 1;
+                app.settings.masks.push(Mask {
+                    name: format!("Radial {n}"),
+                    shape: MaskShape::Radial { cx, cy, rx: size * 0.3, ry: size * 0.22, angle: 0.0, feather: 50.0, invert: false },
+                    ..Default::default()
+                });
+                app.selected_mask = Some(app.settings.masks.len() - 1);
+            }
+            if !app.settings.masks.is_empty() {
+                let on = app.show_mask_overlay;
+                if widgets::icon_toggle(ui, on, ph::EYE, "Show the selected mask (or hold Alt over its sliders)").clicked() {
+                    app.show_mask_overlay = !on;
                 }
-                if ui.small_button("×").on_hover_text("Remove mask").clicked() {
+            }
+        });
+    });
+    let mut remove = None;
+    for i in 0..app.settings.masks.len() {
+        let sel = app.selected_mask == Some(i);
+        ui.horizontal(|ui| {
+            let m = &mut app.settings.masks[i];
+            let icon = match m.shape {
+                MaskShape::Radial { .. } => ph::CIRCLE_DASHED,
+                MaskShape::Linear { .. } => ph::GRADIENT,
+            };
+            ui.checkbox(&mut m.enabled, "");
+            if ui.selectable_label(sel, format!("{icon} {}", m.name)).clicked() {
+                app.selected_mask = if sel { None } else { Some(i) };
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(ui, ph::X, "Remove").clicked() {
                     remove = Some(i);
                 }
             });
-        }
-        if let Some(i) = remove {
-            app.settings.masks.remove(i);
-            app.selected_mask = None;
-        }
-        if let Some(i) = app.selected_mask
-            && let Some(m) = app.settings.masks.get_mut(i)
-        {
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.text_edit_singleline(&mut m.name);
-            });
-            if let MaskShape::Radial { feather, invert, .. } = &mut m.shape {
-                slider(ui, "Feather", feather, 0.0..=100.0, 50.0);
-                ui.checkbox(invert, "Invert (adjust outside)");
-            }
-            ui.weak("Drag the handles on the photo to move and resize.");
-            let a: &mut LocalAdjust = &mut m.adjust;
-            slider(ui, "Temperature", &mut a.temperature, -100.0..=100.0, 0.0);
-            slider(ui, "Tint", &mut a.tint, -100.0..=100.0, 0.0);
-            ui.horizontal(|ui| {
-                let lab = ui.add_sized([96.0, 18.0], egui::Label::new("Exposure").sense(egui::Sense::click()));
-                if lab.on_hover_text("Double-click to reset").double_clicked() {
-                    a.exposure = 0.0;
-                }
-                ui.add(egui::Slider::new(&mut a.exposure, -4.0..=4.0).step_by(0.01));
-            });
-            slider(ui, "Contrast", &mut a.contrast, -100.0..=100.0, 0.0);
-            slider(ui, "Highlights", &mut a.highlights, -100.0..=100.0, 0.0);
-            slider(ui, "Shadows", &mut a.shadows, -100.0..=100.0, 0.0);
-            slider(ui, "Whites", &mut a.whites, -100.0..=100.0, 0.0);
-            slider(ui, "Blacks", &mut a.blacks, -100.0..=100.0, 0.0);
-            slider(ui, "Texture", &mut a.texture, -100.0..=100.0, 0.0);
-            slider(ui, "Clarity", &mut a.clarity, -100.0..=100.0, 0.0);
-            slider(ui, "Dehaze", &mut a.dehaze, -100.0..=100.0, 0.0);
-            slider(ui, "Saturation", &mut a.saturation, -100.0..=100.0, 0.0);
-        }
+        });
+    }
+    if let Some(i) = remove {
+        app.settings.masks.remove(i);
+        app.selected_mask = None;
+    }
+    let Some(i) = app.selected_mask else { return };
+    let mode = app.mask_overlay_index(i).unwrap_or((0, 0));
+    let Some(m) = app.settings.masks.get_mut(i) else { return };
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(ph::PENCIL_SIMPLE).color(theme::TEXT_WEAK));
+        ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(ui.available_width() - 4.0));
     });
-}
-
-fn export_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
-    header("Export", false).show(ui, |ui| {
-        let mut changed = false;
-        let e = &mut app.prefs.export;
-        ui.horizontal(|ui| {
-            ui.label("Format");
-            let name = |f: Format| match f {
-                Format::Jpeg => "JPEG",
-                Format::Tiff16 => "TIFF 16-bit",
-                Format::Png16 => "PNG 16-bit",
-            };
-            egui::ComboBox::from_id_salt("fmt").selected_text(name(e.format)).show_ui(ui, |ui| {
-                for f in [Format::Jpeg, Format::Tiff16, Format::Png16] {
-                    changed |= ui.selectable_value(&mut e.format, f, name(f)).changed();
-                }
-            });
-        });
-        if e.format == Format::Jpeg {
-            let mut q = e.quality as f32;
-            if slider(ui, "Quality", &mut q, 50.0..=100.0, 92.0).changed() {
-                e.quality = q as u8;
-                changed = true;
-            }
-            changed |= ui.checkbox(&mut e.full_chroma, "Full chroma resolution (4:4:4)").changed();
-        }
-        ui.horizontal(|ui| {
-            ui.label("Color space");
-            egui::ComboBox::from_id_salt("space").selected_text(e.space.name()).show_ui(ui, |ui| {
-                for s in OutputSpace::ALL {
-                    changed |= ui.selectable_value(&mut e.space, s, s.name()).changed();
-                }
-            });
-        });
-        ui.horizontal(|ui| {
-            ui.label("Long edge");
-            changed |= ui.add(egui::DragValue::new(&mut e.long_edge).range(0..=20000).suffix(" px")).changed();
-            ui.weak("(0 = full size)");
-        });
-        ui.horizontal(|ui| {
-            ui.label("Folder");
-            let txt = if e.folder.as_os_str().is_empty() { "Next to the raw file".to_string() } else { e.folder.display().to_string() };
-            if ui.button(txt).clicked()
-                && let Some(d) = rfd::FileDialog::new().pick_folder()
-            {
-                e.folder = d;
-                changed = true;
-            }
-            if !e.folder.as_os_str().is_empty() && ui.small_button("×").clicked() {
-                e.folder = Default::default();
-                changed = true;
-            }
-        });
-        if changed {
-            app.prefs.save();
-        }
-        let busy = app.export_job.is_some();
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!busy && app.current_path().is_some(), egui::Button::new("Export photo")).clicked()
-                && let Some(p) = app.current_path()
-            {
-                app.start_export(vec![p], ui.ctx());
-            }
-            let all = app.photo_paths(false);
-            if ui.add_enabled(!busy && !all.is_empty(), egui::Button::new(format!("Export all ({})", all.len()))).on_hover_text("All photos not marked as rejected").clicked() {
-                app.start_export(all, ui.ctx());
-            }
-            if busy && ui.button("Cancel").clicked()
-                && let Some(j) = &app.export_job
-            {
-                j.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-            }
-        });
-    });
+    let mut s = |o: SliderOut| alt.on(&o, mode);
+    if let MaskShape::Radial { feather, invert, .. } = &mut m.shape {
+        s(Slider::new("Feather", feather, 0.0..=100.0, 50.0).show(ui));
+        ui.checkbox(invert, "Invert");
+    }
+    let a = &mut m.adjust;
+    s(Slider::new("Temperature", &mut a.temperature, -100.0..=100.0, 0.0).show(ui));
+    s(Slider::new("Tint", &mut a.tint, -100.0..=100.0, 0.0).show(ui));
+    s(Slider::new("Exposure", &mut a.exposure, -4.0..=4.0, 0.0).decimals(2).show(ui));
+    s(Slider::new("Contrast", &mut a.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Highlights", &mut a.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Shadows", &mut a.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Whites", &mut a.whites, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Blacks", &mut a.blacks, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Texture", &mut a.texture, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Clarity", &mut a.clarity, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Dehaze", &mut a.dehaze, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Saturation", &mut a.saturation, -100.0..=100.0, 0.0).locked(lock).show(ui));
 }

@@ -693,6 +693,9 @@ impl TexPool {
 
 pub struct Renderer {
     pub pool: TexPool,
+    /// Largest tile side (px at the processing scale). Smaller tiles keep each step of
+    /// an incremental render short.
+    pub tile: u32,
 }
 
 pub struct RenderOutput {
@@ -789,7 +792,7 @@ pub struct Job {
     /// Output rectangle (x, y, w, h) in px of the whole frame at `opts.scale`.
     pub rect: [u32; 4],
     pub opts: RenderOpts,
-    settings: Settings,
+    pub settings: Settings,
     lens: Option<LensCorrection>,
     /// Processing scale (1 for full quality below 100 %, else the output scale).
     pscale: f32,
@@ -867,7 +870,7 @@ fn split(start: u32, len: u32, max: u32) -> Vec<(u32, u32)> {
 
 impl Renderer {
     pub fn new() -> Self {
-        Self { pool: TexPool::default() }
+        Self { pool: TexPool::default(), tile: tile_size() }
     }
 
     /// Renders `rect` (x, y, w, h in output px; None = the whole frame) to completion.
@@ -988,6 +991,7 @@ impl Renderer {
 
         // Tiles.
         let (margin, align) = margins(s, pscale, long);
+        let tile = self.tile.max(256);
         let region = |a: u32, b: u32, m: u32, lim: u32| -> (u32, u32) {
             let x0 = (a.saturating_sub(m) / align) * align;
             (x0, (b + m).min(lim))
@@ -995,8 +999,8 @@ impl Renderer {
         let mut tiles = Vec::new();
         match ds {
             None => {
-                for (y0, y1) in split(rect[1], rect[3], tile_size()) {
-                    for (x0, x1) in split(rect[0], rect[2], tile_size()) {
+                for (y0, y1) in split(rect[1], rect[3], tile) {
+                    for (x0, x1) in split(rect[0], rect[2], tile) {
                         let (rx0, rx1) = region(x0, x1, margin, full.0);
                         let (ry0, ry1) = region(y0, y1, margin, full.1);
                         tiles.push(Tile { region: [rx0, ry0, rx1 - rx0, ry1 - ry0], out: [x0, y0, x1 - x0, y1 - y0] });
@@ -1005,8 +1009,8 @@ impl Renderer {
             }
             Some((sx, sy)) => {
                 let m = margin + (3.0 * sx.max(sy)).ceil() as u32 + 2;
-                let tx = ((tile_size() as f32 / sx) as u32).max(16);
-                let ty = ((tile_size() as f32 / sy) as u32).max(16);
+                let tx = ((tile as f32 / sx) as u32).max(16);
+                let ty = ((tile as f32 / sy) as u32).max(16);
                 for (v0, v1) in split(rect[1], rect[3], ty) {
                     for (u0, u1) in split(rect[0], rect[2], tx) {
                         let (rx0, rx1) = region((u0 as f32 * sx) as u32, (u1 as f32 * sx).ceil() as u32, m, full.0);
@@ -1256,4 +1260,25 @@ mod tests {
         assert_eq!(split(10, 5000, 2048), vec![(10, 1677), (1677, 3344), (3344, 5010)]);
         assert_eq!(split(0, 100, 2048), vec![(0, 100)]);
     }
+}
+
+/// Histogram (R, G, B, luminance; 256 bins each) of a display texture.
+pub fn histogram(gpu: &Gpu, view: &wgpu::TextureView, w: u32, h: u32) -> [u32; 1024] {
+    let hist = gpu.storage(&vec![0u32; 1024], wgpu::BufferUsages::COPY_SRC);
+    let rb = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("histo rb"),
+        size: 4096,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut enc = gpu.encoder();
+    gpu.dispatch(&mut enc, "histo", &Binds::new().view(3, view).buf(15, &hist), w, h);
+    enc.copy_buffer_to_buffer(&hist, 0, &rb, 0, 4096);
+    gpu.submit_wait(enc);
+    let data = gpu.read_buffer(&rb);
+    let mut out = [0u32; 1024];
+    for (o, c) in out.iter_mut().zip(data.chunks_exact(4)) {
+        *o = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+    }
+    out
 }

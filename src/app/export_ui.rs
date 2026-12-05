@@ -1,0 +1,336 @@
+//! Export: the top-bar button, the export dialog (with an estimate of the file size)
+//! and the background export thread.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, RichText};
+use egui_phosphor::regular as ph;
+
+use super::{Prefs, theme, widgets::Slider};
+use crate::color::{OutputSpace, OutputTransform};
+use crate::export::{self, ExportOptions, Format};
+use crate::film::FilmLut;
+use crate::gpu::Gpu;
+use crate::lens::LensCorrection;
+use crate::render::{self, Renderer, Source};
+use crate::settings::{FilmProfile, Settings};
+use crate::xmp;
+
+struct Job {
+    total: usize,
+    done: Arc<AtomicUsize>,
+    cancel: Arc<AtomicBool>,
+    errors: mpsc::Receiver<String>,
+}
+
+#[derive(Clone, PartialEq)]
+struct EstKey {
+    path: PathBuf,
+    settings: Settings,
+    opts: ExportOptions,
+}
+
+#[derive(Default)]
+struct Estimate {
+    /// Key of the last estimate requested (shown, or running).
+    key: Option<EstKey>,
+    /// What the inputs were when they last changed, and when.
+    pending: Option<(EstKey, Instant)>,
+    rx: Option<mpsc::Receiver<Result<u64, String>>>,
+    value: Option<Result<u64, String>>,
+}
+
+pub struct ExportUi {
+    gpu: Gpu,
+    open: bool,
+    job: Option<Job>,
+    request: Option<Vec<PathBuf>>,
+    est: Estimate,
+}
+
+/// What the dialog needs from the app.
+pub struct Current<'a> {
+    pub path: Option<PathBuf>,
+    pub settings: &'a Settings,
+    pub src: Option<Arc<Source>>,
+    pub lens: Option<LensCorrection>,
+    pub film: Option<Arc<FilmLut>>,
+    pub all: Vec<PathBuf>,
+}
+
+fn human(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b >= 1e9 {
+        format!("{:.2} GB", b / 1e9)
+    } else if b >= 1e6 {
+        format!("{:.1} MB", b / 1e6)
+    } else {
+        format!("{:.0} KB", b / 1e3)
+    }
+}
+
+impl ExportUi {
+    pub fn new(gpu: Gpu) -> Self {
+        Self { gpu, open: false, job: None, request: None, est: Estimate::default() }
+    }
+
+    /// The top-bar button (and the progress of a running export).
+    pub fn button(&mut self, ui: &mut egui::Ui) {
+        let b = egui::Button::new(RichText::new(format!("{}  Export", ph::EXPORT)).size(13.0).color(egui::Color32::from_rgb(30, 22, 12)))
+            .fill(theme::ACCENT)
+            .corner_radius(7);
+        if ui.add(b).on_hover_text("Export (JPEG, TIFF, PNG)").clicked() {
+            self.open = !self.open;
+        }
+        if let Some(j) = &self.job {
+            let d = j.done.load(Ordering::Relaxed);
+            if ui.add(egui::Button::new(RichText::new(ph::X).size(14.0)).frame(false)).on_hover_text("Cancel the export").clicked() {
+                j.cancel.store(true, Ordering::Relaxed);
+            }
+            ui.add(egui::ProgressBar::new(d as f32 / j.total.max(1) as f32).desired_width(90.0).desired_height(6.0))
+                .on_hover_text(format!("Exporting {d} of {}", j.total));
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
+    /// Paths the user asked to export this frame.
+    pub fn take_request(&mut self) -> Option<Vec<PathBuf>> {
+        self.request.take()
+    }
+
+    /// Messages for the status toast: errors, or completion.
+    pub fn poll(&mut self) -> Option<String> {
+        let j = self.job.as_ref()?;
+        let mut msg = None;
+        while let Ok(e) = j.errors.try_recv() {
+            msg = Some(e);
+        }
+        if j.done.load(Ordering::Relaxed) >= j.total {
+            let cancelled = j.cancel.load(Ordering::Relaxed);
+            if msg.is_none() {
+                msg = Some(if cancelled { "Export cancelled".into() } else { format!("Exported {} photo(s)", j.total) });
+            }
+            self.job = None;
+        }
+        msg
+    }
+
+    pub fn window(&mut self, ctx: &egui::Context, prefs: &mut Prefs, cur: Current<'_>) {
+        if !self.open {
+            self.est.rx = None;
+            return;
+        }
+        let mut open = self.open;
+        let mut changed = false;
+        egui::Window::new(RichText::new(format!("{}  Export", ph::EXPORT)).size(14.0))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-350.0, 48.0))
+            .show(ctx, |ui| {
+                ui.set_width(300.0);
+                let e = &mut prefs.export;
+                egui::Grid::new("export").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+                    ui.label(RichText::new("Format").color(theme::TEXT_WEAK));
+                    ui.horizontal(|ui| {
+                        for (f, n) in [(Format::Jpeg, "JPEG"), (Format::Tiff16, "TIFF 16"), (Format::Png16, "PNG 16")] {
+                            changed |= ui.selectable_value(&mut e.format, f, n).changed();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(RichText::new("Color space").color(theme::TEXT_WEAK));
+                    egui::ComboBox::from_id_salt("space").selected_text(e.space.name()).show_ui(ui, |ui| {
+                        for s in OutputSpace::ALL {
+                            changed |= ui.selectable_value(&mut e.space, s, s.name()).changed();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(RichText::new("Long edge").color(theme::TEXT_WEAK));
+                    ui.horizontal(|ui| {
+                        let mut full = e.long_edge == 0;
+                        if ui.checkbox(&mut full, "Full size").changed() {
+                            e.long_edge = if full { 0 } else { 2048 };
+                            changed = true;
+                        }
+                        if !full {
+                            changed |= ui.add(egui::DragValue::new(&mut e.long_edge).range(64..=20000).suffix(" px")).changed();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label(RichText::new("Folder").color(theme::TEXT_WEAK));
+                    ui.horizontal(|ui| {
+                        let txt = if e.folder.as_os_str().is_empty() {
+                            "Next to the raw".to_string()
+                        } else {
+                            e.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| e.folder.display().to_string())
+                        };
+                        let r = ui.button(format!("{}  {txt}", ph::FOLDER));
+                        let r = if e.folder.as_os_str().is_empty() { r } else { r.on_hover_text(e.folder.display().to_string()) };
+                        if r.clicked()
+                            && let Some(d) = rfd::FileDialog::new().pick_folder()
+                        {
+                            e.folder = d;
+                            changed = true;
+                        }
+                        if !e.folder.as_os_str().is_empty() && ui.small_button(ph::X).on_hover_text("Next to the raw file").clicked() {
+                            e.folder = Default::default();
+                            changed = true;
+                        }
+                    });
+                    ui.end_row();
+                });
+                if e.format == Format::Jpeg {
+                    let mut q = e.quality as f32;
+                    if Slider::new("Quality", &mut q, 50.0..=100.0, 92.0).show(ui).resp.changed() {
+                        e.quality = q.round() as u8;
+                        changed = true;
+                    }
+                    changed |= ui
+                        .checkbox(&mut e.full_chroma, "Full color resolution (4:4:4)")
+                        .on_hover_text("Off: 4:2:0 chroma subsampling, smaller files. Progressive with optimized Huffman tables either way.")
+                        .changed();
+                }
+                ui.add_space(6.0);
+                self.estimate_row(ui, e, &cur);
+                ui.add_space(6.0);
+                let busy = self.job.is_some();
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!busy && cur.path.is_some(), egui::Button::new(format!("{}  This photo", ph::IMAGE))).clicked()
+                        && let Some(p) = &cur.path
+                    {
+                        self.request = Some(vec![p.clone()]);
+                    }
+                    let n = cur.all.len();
+                    if ui
+                        .add_enabled(!busy && n > 0, egui::Button::new(format!("{}  All ({n})", ph::IMAGES)))
+                        .on_hover_text("Every photo not marked as rejected")
+                        .clicked()
+                    {
+                        self.request = Some(cur.all.clone());
+                    }
+                });
+            });
+        self.open = open;
+        if changed {
+            prefs.save();
+        }
+    }
+
+    /// Estimated file size of the current photo with these options (computed in the
+    /// background once the options stop changing).
+    fn estimate_row(&mut self, ui: &mut egui::Ui, o: &ExportOptions, cur: &Current<'_>) {
+        let (Some(path), Some(src)) = (&cur.path, &cur.src) else { return };
+        let (w, h, _) = export::export_size(src, cur.settings, o.long_edge);
+        let key = EstKey { path: path.clone(), settings: cur.settings.clone(), opts: o.clone() };
+        if let Some(rx) = &self.est.rx
+            && let Ok(v) = rx.try_recv()
+        {
+            self.est.value = Some(v);
+            self.est.rx = None;
+        }
+        if self.est.key.as_ref() != Some(&key) {
+            match &self.est.pending {
+                Some((k, _)) if *k == key => {}
+                _ => self.est.pending = Some((key.clone(), Instant::now())),
+            }
+        }
+        let fresh = self.est.key.as_ref() == Some(&key);
+        if let Some((k, t)) = &self.est.pending
+            && self.est.rx.is_none()
+            && t.elapsed() > Duration::from_millis(400)
+        {
+            let k = k.clone();
+            self.est.pending = None;
+            self.est.key = Some(k.clone());
+            let (tx, rx) = mpsc::channel();
+            self.est.rx = Some(rx);
+            let gpu = self.gpu.clone();
+            let src = src.clone();
+            let lens = cur.lens.clone();
+            let film = if k.settings.film == FilmProfile::None { None } else { cur.film.clone() };
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let r = crate::catch(|| {
+                    let mut renderer = Renderer::new();
+                    let out = Arc::new(OutputTransform::standard(k.opts.space));
+                    export::estimate_size(&gpu, &mut renderer, &src, &k.settings, &k.opts, out, film, lens.as_ref())
+                })
+                .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(r);
+                ctx.request_repaint();
+            });
+        }
+        let waiting = !fresh || self.est.rx.is_some();
+        if waiting {
+            ui.ctx().request_repaint_after(Duration::from_millis(150));
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{w} × {h}")).color(theme::TEXT_WEAK));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                match &self.est.value {
+                    Some(Ok(b)) => {
+                        let t = RichText::new(format!("≈ {}", human(*b))).size(14.0);
+                        let t = if waiting { t.color(theme::TEXT_WEAK) } else { t.color(theme::ACCENT) };
+                        ui.label(t).on_hover_text("Estimated file size of this photo (a few patches are rendered and encoded)");
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(ph::WARNING).color(egui::Color32::LIGHT_RED)).on_hover_text(e);
+                    }
+                    None => {}
+                }
+                if waiting {
+                    ui.add(egui::Spinner::new().size(12.0));
+                }
+            });
+        });
+    }
+
+    /// Starts a background export of the given photos (their sidecars are read).
+    pub fn start(&mut self, paths: Vec<PathBuf>, opts: &ExportOptions, film: Arc<FilmLut>, ctx: &egui::Context) {
+        if paths.is_empty() || self.job.is_some() {
+            return;
+        }
+        let done = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (etx, erx) = mpsc::channel();
+        let total = paths.len();
+        let gpu = self.gpu.clone();
+        let opts = opts.clone();
+        let (d2, c2, ctx) = (done.clone(), cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let mut renderer = Renderer::new();
+            let output = Arc::new(OutputTransform::standard(opts.space));
+            for p in paths {
+                if c2.load(Ordering::Relaxed) {
+                    break;
+                }
+                if let Err(e) = crate::catch(|| export_one(&gpu, &mut renderer, &p, &opts, &output, film.clone())) {
+                    let _ = etx.send(format!("{}: {e:#}", p.display()));
+                }
+                d2.fetch_add(1, Ordering::Relaxed);
+                ctx.request_repaint();
+            }
+            d2.store(total, Ordering::Relaxed);
+            ctx.request_repaint();
+        });
+        self.job = Some(Job { total, done, cancel, errors: erx });
+    }
+}
+
+fn export_one(gpu: &Gpu, r: &mut Renderer, path: &Path, o: &ExportOptions, output: &Arc<OutputTransform>, film: Arc<FilmLut>) -> anyhow::Result<()> {
+    let s = xmp::read(path)?.unwrap_or_default();
+    let raw = crate::raw::decode(path)?;
+    let src = render::load_source(gpu, &raw)?;
+    drop(raw);
+    let lens = LensCorrection::for_photo(&src.meta, &s.optics.lens_override);
+    let film = (s.film != FilmProfile::None).then_some(film);
+    let img = export::render_image(gpu, r, &src, &s, output.clone(), film, lens.as_ref(), o.long_edge)?;
+    let out = export::output_path(path, o);
+    if let Some(d) = out.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    export::save(&out, &img, o, output, &src.meta)
+}

@@ -103,26 +103,43 @@ pub fn from_local(g: &Geometry, ow: f32, oh: f32, l: [f32; 2]) -> [f32; 2] {
 }
 
 /// Moves one side or corner of the crop to a point given in local frame coords
-/// (`hx`, `hy` in {-1, 0, 1} select the handle), honoring the aspect lock, then fits by
-/// limiting the move rather than shrinking everything.
+/// (`hx`, `hy` in {-1, 0, 1} select the handle), honoring the aspect lock. A move that
+/// would leave the image is limited per axis, so a corner dragged past a border slides
+/// along it instead of stopping.
 pub fn drag_handle(base: &Geometry, hx: i32, hy: i32, local: [f32; 2], ow: f32, oh: f32, min_px: f32) -> Geometry {
     let g = drag_handle_core(base, hx, hy, local, ow, oh, min_px);
     if max_scale(&g, ow, oh) >= 1.0 {
         return g;
     }
-    // Too big: binary search the largest fraction of the move that still fits.
     let (w0, h0) = (base.crop_w * ow, base.crop_h * oh);
-    let at = |m: f32| {
-        let p = [
-            local[0] * m + (hx as f32 * w0 / 2.0) * (1.0 - m),
-            local[1] * m + (hy as f32 * h0 / 2.0) * (1.0 - m),
-        ];
-        drag_handle_core(base, hx, hy, p, ow, oh, min_px)
+    let start = [hx as f32 * w0 / 2.0, hy as f32 * h0 / 2.0];
+    let fits = |p: [f32; 2]| max_scale(&drag_handle_core(base, hx, hy, p, ow, oh, min_px), ow, oh) >= 1.0;
+    let target = if base.aspect > 0.0 || hx == 0 || hy == 0 {
+        // One degree of freedom: the largest fraction of the move that fits.
+        limit(start, local, &fits)
+    } else {
+        // Free corner: limit each axis in turn (both orders), keep the closer result.
+        let x = limit(start, [local[0], start[1]], &fits);
+        let a = limit(x, [x[0], local[1]], &fits);
+        let y = limit(start, [start[0], local[1]], &fits);
+        let b = limit(y, [local[0], y[1]], &fits);
+        let d = |p: [f32; 2]| (p[0] - local[0]).powi(2) + (p[1] - local[1]).powi(2);
+        if d(a) <= d(b) { a } else { b }
     };
+    drag_handle_core(base, hx, hy, target, ow, oh, min_px)
+}
+
+/// The point on the segment from `from` (assumed to fit) towards `to` farthest along
+/// it that still fits.
+fn limit(from: [f32; 2], to: [f32; 2], fits: &dyn Fn([f32; 2]) -> bool) -> [f32; 2] {
+    let at = |m: f32| [from[0] + (to[0] - from[0]) * m, from[1] + (to[1] - from[1]) * m];
+    if fits(to) {
+        return to;
+    }
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
     for _ in 0..24 {
         let m = 0.5 * (lo + hi);
-        if max_scale(&at(m), ow, oh) >= 1.0 { lo = m } else { hi = m }
+        if fits(at(m)) { lo = m } else { hi = m }
     }
     at(lo)
 }
@@ -173,23 +190,25 @@ fn drag_handle_core(base: &Geometry, hx: i32, hy: i32, local: [f32; 2], ow: f32,
     g
 }
 
-/// Moves the crop by a delta in oriented px, clamped so it stays inside.
+/// Moves the crop by a delta in oriented px, limited per axis so that it stays inside
+/// and slides along a border it touches.
 pub fn translate(base: &Geometry, dx: f32, dy: f32, ow: f32, oh: f32) -> Geometry {
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    let at = |m: f32| {
+    let at = |d: [f32; 2]| {
         let mut g = base.clone();
-        g.crop_cx += dx * m / ow;
-        g.crop_cy += dy * m / oh;
+        g.crop_cx += d[0] / ow;
+        g.crop_cy += d[1] / oh;
         g
     };
-    if max_scale(&at(1.0), ow, oh) >= 1.0 {
-        return at(1.0);
+    let fits = |d: [f32; 2]| max_scale(&at(d), ow, oh) >= 1.0;
+    if fits([dx, dy]) {
+        return at([dx, dy]);
     }
-    for _ in 0..24 {
-        let m = 0.5 * (lo + hi);
-        if max_scale(&at(m), ow, oh) >= 1.0 { lo = m } else { hi = m }
-    }
-    at(lo)
+    let x = limit([0.0, 0.0], [dx, 0.0], &fits);
+    let a = limit(x, [x[0], dy], &fits);
+    let y = limit([0.0, 0.0], [0.0, dy], &fits);
+    let b = limit(y, [dx, y[1]], &fits);
+    let d = |p: [f32; 2]| (p[0] - dx).powi(2) + (p[1] - dy).powi(2);
+    at(if d(a) <= d(b) { a } else { b })
 }
 
 #[cfg(test)]
@@ -233,5 +252,25 @@ mod tests {
         // Translate is clamped.
         let t = translate(&d, -99999.0, 0.0, ow, oh);
         assert!(corners(&t, ow, oh).iter().all(|p| p[0] >= -0.5));
+    }
+
+    #[test]
+    fn drags_slide_along_borders() {
+        let (ow, oh) = (6000.0, 4000.0);
+        // A half-size crop in the middle; drag its top-left corner far above the top
+        // border and a bit left: it stops at the top, but still follows x.
+        let g = Geometry { crop_w: 0.5, crop_h: 0.5, ..Default::default() };
+        let d = drag_handle(&g, -1, -1, [-2000.0, -9000.0], ow, oh, 32.0);
+        let c = corners(&d, ow, oh);
+        assert!(c[0][1].abs() < 1.0, "top at border: {c:?}");
+        assert!((c[0][0] - (3000.0 - 2000.0)).abs() < 1.0, "x follows the pointer: {c:?}");
+        // Translating diagonally into the left border keeps the vertical move.
+        let t = translate(&g, -5000.0, 300.0, ow, oh);
+        let c = corners(&t, ow, oh);
+        assert!(c[0][0].abs() < 1.0 && (c[0][1] - 1300.0).abs() < 1.0, "{c:?}");
+        // Same with a straightened crop.
+        let r = straighten(&g, 5.0, ow, oh);
+        let t = translate(&r, 0.0, -9000.0, ow, oh);
+        assert!(max_scale(&t, ow, oh) >= 0.999 && (t.crop_cx - r.crop_cx).abs() < 1e-4);
     }
 }

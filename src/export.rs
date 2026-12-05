@@ -31,7 +31,7 @@ impl Format {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExportOptions {
     pub format: Format,
     /// JPEG quality 1..100.
@@ -182,7 +182,9 @@ pub fn exif_block(meta: &PhotoMeta, w: u32, h: u32, space: OutputSpace) -> Resul
     Ok(cur.into_inner())
 }
 
-pub fn write_jpeg(path: &Path, img: &Image16, quality: u8, full_chroma: bool, icc: &[u8], exif: &[u8]) -> Result<()> {
+/// JPEG bytes: mozjpeg, progressive with optimized Huffman tables and scans, trellis
+/// quantization (mozjpeg's default profile), 4:2:0 unless `full_chroma`.
+pub fn jpeg_bytes(img: &Image16, quality: u8, full_chroma: bool, icc: &[u8], exif: &[u8]) -> Result<Vec<u8>> {
     let rgb = img.to_rgb8();
     let res = std::panic::catch_unwind(|| -> std::io::Result<Vec<u8>> {
         let mut c = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
@@ -208,14 +210,13 @@ pub fn write_jpeg(path: &Path, img: &Image16, quality: u8, full_chroma: bool, ic
         s.write_scanlines(&rgb)?;
         s.finish()
     });
-    let data = match res {
-        Ok(r) => r?,
+    match res {
+        Ok(r) => Ok(r?),
         Err(_) => anyhow::bail!("JPEG encoder failed"),
-    };
-    write_atomic(path, &data)
+    }
 }
 
-pub fn write_tiff16(path: &Path, img: &Image16, icc: &[u8], meta: &PhotoMeta) -> Result<()> {
+pub fn tiff16_bytes(img: &Image16, icc: &[u8], meta: &PhotoMeta) -> Result<Vec<u8>> {
     use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, colortype};
     use tiff::tags::Tag as T;
     let mut buf = std::io::Cursor::new(Vec::new());
@@ -240,10 +241,10 @@ pub fn write_tiff16(path: &Path, img: &Image16, icc: &[u8], meta: &PhotoMeta) ->
         }
         im.write_data(&img.px)?;
     }
-    write_atomic(path, &buf.into_inner())
+    Ok(buf.into_inner())
 }
 
-pub fn write_png16(path: &Path, img: &Image16, icc: &[u8], exif: &[u8]) -> Result<()> {
+pub fn png16_bytes(img: &Image16, icc: &[u8], exif: &[u8]) -> Result<Vec<u8>> {
     let mut out = Vec::new();
     {
         let mut info = png::Info::with_size(img.w, img.h);
@@ -265,7 +266,7 @@ pub fn write_png16(path: &Path, img: &Image16, icc: &[u8], exif: &[u8]) -> Resul
         w.write_image_data(&be)?;
         w.finish()?;
     }
-    write_atomic(path, &out)
+    Ok(out)
 }
 
 /// Writes to a temporary file next to the destination and renames it into place.
@@ -302,10 +303,74 @@ pub fn output_path(raw: &Path, o: &ExportOptions) -> PathBuf {
 
 /// Writes an image in the chosen format with ICC profile and metadata.
 pub fn save(path: &Path, img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<()> {
+    write_atomic(path, &encode(img, o, output, meta)?)
+}
+
+/// The file's bytes in the chosen format, with ICC profile and metadata.
+pub fn encode(img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<Vec<u8>> {
     let exif = exif_block(meta, img.w, img.h, o.space)?;
     match o.format {
-        Format::Jpeg => write_jpeg(path, img, o.quality, o.full_chroma, &output.icc, &exif),
-        Format::Tiff16 => write_tiff16(path, img, &output.icc, meta),
-        Format::Png16 => write_png16(path, img, &output.icc, &exif),
+        Format::Jpeg => jpeg_bytes(img, o.quality, o.full_chroma, &output.icc, &exif),
+        Format::Tiff16 => tiff16_bytes(img, &output.icc, meta),
+        Format::Png16 => png16_bytes(img, &output.icc, &exif),
     }
+}
+
+/// Export size in pixels for these options.
+pub fn export_size(src: &Source, s: &Settings, long_edge: u32) -> (u32, u32, f32) {
+    let (fw, fh) = crate::render::output_size(src, s, 1.0);
+    let long = fw.max(fh);
+    let scale = if long_edge == 0 || long_edge >= long { 1.0 } else { long_edge as f32 / long as f32 };
+    let (w, h) = crate::render::output_size(src, s, scale);
+    (w, h, scale)
+}
+
+/// Estimated file size: a few patches are rendered at export resolution and encoded;
+/// their bytes per pixel are scaled to the whole image, plus the ICC/EXIF overhead.
+#[allow(clippy::too_many_arguments)]
+pub fn estimate_size(
+    gpu: &Gpu,
+    renderer: &mut Renderer,
+    src: &Source,
+    s: &Settings,
+    o: &ExportOptions,
+    output: Arc<OutputTransform>,
+    film: Option<Arc<crate::film::FilmLut>>,
+    lens: Option<&LensCorrection>,
+) -> Result<u64> {
+    let (w, h, scale) = export_size(src, s, o.long_edge);
+    let opts = RenderOpts { scale, quality: Quality::Full, target: Target::Export, output: output.clone(), overlay: (0, 0), film };
+    let p = 320u32.min(w).min(h);
+    let spots = [(0.5, 0.5), (0.3, 0.35), (0.7, 0.65), (0.7, 0.3), (0.3, 0.7)];
+    let (mut bytes, mut px) = (0u64, 0u64);
+    // Container overhead of one patch file without ICC/EXIF (headers, tables).
+    let base = Image16 { w: 8, h: 8, px: vec![32768; 8 * 8 * 3] };
+    let empty = match o.format {
+        Format::Jpeg => jpeg_bytes(&base, o.quality, o.full_chroma, &[], &[])?.len(),
+        Format::Tiff16 => tiff16_bytes(&base, &[], &PhotoMeta::default())?.len().saturating_sub(64 * 6),
+        Format::Png16 => png16_bytes(&base, &[], &[])?.len(),
+    } as u64;
+    for (fx, fy) in spots {
+        let x = ((w as f32 * fx) as u32).saturating_sub(p / 2).min(w - p);
+        let y = ((h as f32 * fy) as u32).saturating_sub(p / 2).min(h - p);
+        let out = renderer.render(gpu, src, s, &opts, lens, Some([x, y, p, p]));
+        let data = gpu.read_texture(&out.texture, 8);
+        let mut v = Vec::with_capacity((p * p * 3) as usize);
+        for q in data.chunks_exact(8) {
+            for c in 0..3 {
+                v.push(u16::from_le_bytes([q[2 * c], q[2 * c + 1]]));
+            }
+        }
+        let img = Image16 { w: p, h: p, px: v };
+        let n = match o.format {
+            Format::Jpeg => jpeg_bytes(&img, o.quality, o.full_chroma, &[], &[])?.len(),
+            Format::Tiff16 => tiff16_bytes(&img, &[], &PhotoMeta::default())?.len(),
+            Format::Png16 => png16_bytes(&img, &[], &[])?.len(),
+        } as u64;
+        bytes += n.saturating_sub(empty);
+        px += (p * p) as u64;
+    }
+    renderer.pool.clear();
+    let meta_bytes = output.icc.len() as u64 + 2048;
+    Ok(bytes * (w as u64 * h as u64) / px.max(1) + empty + meta_bytes)
 }

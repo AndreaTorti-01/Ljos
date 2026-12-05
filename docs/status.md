@@ -38,19 +38,54 @@ sample raws.
   - Long-edge resize; batch export in the background.
 - **Metadata:** XMP sidecars that Lightroom can read, with `crs:` fields.
 
+## Done (session 2, 2026-12)
+
+Requested by the owner (several were session-1 proposals):
+
+- **Sidecars** are now `<stem>.xmp2` (no clash with Adobe's `.xmp`, which is read only as
+  a fallback); the crop is written as readable `ljos:Crop*` fields.
+- **Preview quality and speed.** Full-quality renders (processed at full resolution,
+  Lanczos-3 downscale in linear light) so the fit view is sharp and noise/grain look
+  the same at every zoom; quick renders while interacting; only the visible region is
+  rendered when zoomed; tiled rendering (also bounds export memory).
+- **View:** smooth wheel zoom about the pointer, pan, nearest-neighbour above 100 %.
+- **Monitor profile detected automatically** (Windows, macOS, Linux/X11 + colord).
+- **Library:** filmstrip no longer snaps back to the selection; bottom or left position;
+  interface zoom toggle.
+- **Editing:** undo/redo, copy/paste settings (crop excluded), smooth histogram,
+  vibrance and saturation, EXIF mirrored orientations.
+- **Crop fixes:** drags slide along borders instead of stopping; the dark-triangle
+  artifact (overlapping dim quads) is gone.
+- **Presets:** Reset / Auto / Kodak Gold 200, with a non-selectable "Custom" when edited
+  by hand. Gold 200 locks the look-defining controls (all tone sliders but exposure,
+  presence, HSL, grading, glow, mask tone sliders) and shows a warm grainy panel; grain
+  starts at 42 with color 0.
+- **Panel:** sections separated by rules, no headers, nothing collapses; main and
+  secondary sliders styled differently; fine wheel steps over the number, coarse over the
+  track; WB eyedropper icon, Custom WB not selectable; Alt views (clipping, luminance,
+  sharpening mask, HSL range, mask).
+- **Export:** dialog behind a top-bar button, JPEG 4:2:0 by default (progressive,
+  optimized), file-size estimate.
+- **Branding:** lion-of-light logo (`tools/gen_logo.py`, `assets/`), Manrope and Marcellus
+  fonts (OFL), Phosphor icons, less text (no render time, no status bar).
+
 ## Known issues / next technical work
 
-- **Memory at 100% zoom.** The whole frame renders at full resolution rather than only the
-  viewport. Large sensors (45–60 MP) on integrated GPUs could hit memory limits.
+- **Full-quality preview cost.** At fit, a full-quality render processes the whole sensor
+  (≈ 17 s for 24 MP on lavapipe, a fraction of a second on a real GPU). It runs one
+  1024 px tile per frame in the background, so the UI stays responsive; a quick render is
+  shown meanwhile.
+- **Monitor profile** is detected once at start, for the primary monitor. Moving the
+  window to another monitor is not followed. Wayland has no `_ICC_PROFILE`; colord covers
+  GNOME/KDE there if `colormgr` is installed. Only matrix/TRC profiles are used (LUT
+  profiles fall back to sRGB, with a message).
+- **Alt on Windows** may also activate the window menu loop; not verified on Windows.
 - **Thumbnails are never evicted**, about 270 KB each. Thumbnail workers decode the full
   embedded JPEG; they could use the small EXIF thumbnail first.
-- **Mirrored EXIF orientations** (2, 4, 5, 7) are treated as rotations.
 - **Un-rejecting sets the rating to 0.** Earlier stars are lost, which matches Lightroom's
   behaviour.
-- **NEF + JPEG pairs.** A sidecar path is `<stem>.xmp`, so `A.NEF` and `A.DNG` would share
+- **NEF + JPEG pairs.** A sidecar path is `<stem>.xmp2`, so `A.NEF` and `A.DNG` would share
   one. Rejecting moves only the raw and its sidecar, not a paired JPEG.
-- **Canvas click Fit → 100%** was reported flaky by the UI tester; probably an xdotool
-  timing issue, not yet verified.
 - **No GPU tests.** A CPU reference oracle for a few passes would help; LightCraft does
   this.
 - **Clippy** has 6 style lints (too_many_arguments and the like), none of them real
@@ -58,14 +93,9 @@ sample raws.
 
 ## Proposed extras (awaiting the owner's decision; don't build without a yes)
 
-- undo/redo
-- histogram
 - before/after view
-- copy/paste settings between photos
-- vibrance/saturation sliders
 - DCP camera profiles (Adobe Standard-like looks)
 - X-Trans demosaic for Fujifilm
-- tiled export (lower GPU memory)
 - writing crop/orientation to `crs:`/`tiff:Orientation`, so Lightroom sees the crop
 - moving paired JPEGs along with rejected raws
 
@@ -80,10 +110,21 @@ sample raws.
   interop, and only Ljós's own `crs:` keys are ever replaced.
 - **Glow** moved from a display-referred screen blend to scene-linear halation, calibrated
   to spektrafilm.
+- **Session 2 choices made without asking** (the owner was away; revisit if wrong):
+  - Sidecar name `<stem>.xmp2`; crop in `ljos:` fields, not `crs:` (Lightroom would then
+    apply a crop Ljós computed differently).
+  - Reset also turns off sharpening, NR and lens corrections (camera default = nothing
+    applied); Auto and Gold 200 turn on lens + CA correction, sharpening 40 and auto NR.
+  - Gold 200 also sets auto exposure (metering only; the film curve does the tones).
+  - Presets and paste keep the crop and rotation; presets also keep masks.
+  - Grain stays at the film's 42 when re-applying Gold 200; double-click resets to it.
 
 ## History
 
-Commits on `claude/exciting-bardeen-o1kzn9`:
+Session 2 on `claude/trusting-wozniak-vaggpo`: 61d29e1 (tiled rendering, xmp2, presets,
+display ICC, orientations, logo and fonts) and the app rewrite after it.
+
+Session 1 commits on `claude/exciting-bardeen-o1kzn9`:
 
 | Commit | Content |
 |---|---|

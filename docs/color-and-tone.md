@@ -21,7 +21,8 @@ This is the camera-independent reference the owner asked for: tools never see ca
   - `xy_to_neutral` clamps components to ≥ 0.02. White points outside the camera gamut
     (2000 K with a strong tint) used to flip the gains.
 - **Output** (`OutputTransform`): the ProPhoto → destination matrix comes from moxcms
-  profiles (sRGB, Display P3, Adobe RGB, ProPhoto, or a monitor ICC for display). Encoding
+  profiles (sRGB, Display P3, Adobe RGB, ProPhoto, or the monitor's ICC profile, detected
+  automatically, for display). Encoding
   uses a 4096-entry inverse-TRC LUT, and a gamut fit desaturates out-of-gamut colors. The
   ICC profile is embedded on export.
 
@@ -51,6 +52,11 @@ This is the camera-independent reference the owner asked for: tools never see ca
   - Exposure brings the log-average to 0.095 (75% of the way, clamped to −3…+3.5 EV).
   - Contrast follows the p10–p90 dynamic range.
   - Highlights, shadows, whites and blacks come from percentiles.
+- **Vibrance and saturation** (color pass, before HSL). Both scale OkLCh chroma.
+  Saturation is uniform: `C·(1 + sat)`. Vibrance acts more on muted colors
+  (`0.25 + 0.75·muted`, muted from chroma) and, when positive, spares skin hues (a
+  gaussian of σ 18° around OkLab hue 58°, attenuated by 70 %). Lightroom's exact curves
+  are not published; these follow its documented behaviour.
 - **Color grading.** OkLab wheels for shadows, midtones and highlights, with Blending and
   Balance. Thresholds: `a1 = 0.33 − 0.2·bal`, `a2 = 0.70 − 0.2·bal`.
 - **HSL points.** Gaussians in an OkLab-derived h/s/l space: center ± q per axis, then

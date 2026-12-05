@@ -372,9 +372,14 @@ impl OutputTransform {
 
     pub fn from_icc_file(path: &std::path::Path) -> anyhow::Result<Self> {
         let bytes = std::fs::read(path)?;
-        let p = moxcms::ColorProfile::new_from_slice(&bytes).map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let mut t = Self::from_profile(&p, &name)?;
+        Self::from_icc_bytes(bytes, &name)
+    }
+
+    /// A matrix/TRC display profile (e.g. the one assigned to the monitor).
+    pub fn from_icc_bytes(bytes: Vec<u8>, name: &str) -> anyhow::Result<Self> {
+        let p = moxcms::ColorProfile::new_from_slice(&bytes).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let mut t = Self::from_profile(&p, name)?;
         t.icc = bytes;
         Ok(t)
     }
