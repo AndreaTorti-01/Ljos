@@ -143,18 +143,19 @@ impl View {
 
     /// 100 % around a frame point (0..1), or the center.
     pub fn set_100(&mut self, at: Option<Vec2>) {
-        self.fit = false;
-        self.zoom = 1.0;
         if let Some(a) = at {
             self.center = a;
         } else if self.fit {
             self.center = Vec2::splat(0.5);
         }
+        self.fit = false;
+        self.zoom = 1.0;
         self.moved = Instant::now();
     }
 
+    /// Fit -> 100 % (around a frame point); any zoom -> fit.
     pub fn toggle_fit_100(&mut self, at: Option<Vec2>) {
-        if self.fit || (self.zoom - 1.0).abs() > 1e-3 {
+        if self.fit {
             self.set_100(at);
         } else {
             self.reset();
@@ -334,8 +335,9 @@ impl LjosApp {
         let moving = self.view.moved.elapsed() < Duration::from_millis(140);
         let full_now = ps >= 0.999;
 
-        // Zoomed in: keep a whole-frame layer underneath.
-        if !self.view.fit && self.view.detail.as_ref().is_some_and(|d| d.whole() && d.key.path == key.path) {
+        // Leaving fit: the fit render becomes the whole-frame layer underneath.
+        let fit_ps = (self.view.fit_zoom.min(1.0) * 4096.0).round() / 4096.0;
+        if !self.view.fit && self.view.detail.as_ref().is_some_and(|d| d.whole() && d.key.path == key.path && (d.ps - fit_ps).abs() < 1e-6) {
             let stale_base = self.view.base.as_ref().is_none_or(|b| b.key != key || !b.whole());
             if stale_base {
                 std::mem::swap(&mut self.view.detail, &mut self.view.base);
@@ -399,9 +401,8 @@ impl LjosApp {
             && d_content
             && self.view.base.as_ref().is_none_or(|b| b.key != key || (b.ps - self.view.fit_zoom).abs() > 0.25 * self.view.fit_zoom)
         {
-            let fps = (self.view.fit_zoom.min(1.0) * 4096.0).round() / 4096.0;
-            let (fw, fh) = render::output_size(src, rs, fps);
-            self.render_into(&wrs, false, src, rs, &key, fps, [0, 0, fw, fh], Quality::Fast);
+            let (fw, fh) = render::output_size(src, rs, fit_ps);
+            self.render_into(&wrs, false, src, rs, &key, fit_ps, [0, 0, fw, fh], Quality::Fast);
             self.update_histogram(false);
             ctx.request_repaint();
         }

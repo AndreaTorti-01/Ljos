@@ -183,7 +183,7 @@ pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32) {
             .map(|i| {
                 let (mut a, mut ws) = (0.0, 0.0);
                 for (j, kw) in k.iter().enumerate() {
-                    let q = i as i32 + j as i32 - 4;
+                    let q = i + j as i32 - 4;
                     if (0..256).contains(&q) {
                         a += kw * src[q as usize] as f32;
                         ws += kw;
