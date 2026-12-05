@@ -87,9 +87,11 @@ The owner asked for these (several were first-session proposals):
   border; no black triangle when straightening with a corner on the image edge.
 - **Right panel:** sections delineated by horizontal lines, not collapsible, no section
   names; main and secondary sliders visually different (not collapsible); custom WB not
-  selectable; an eyedropper icon instead of "Pick"; much finer mouse-wheel steps over the
-  number next to a slider; Alt shows Camera Raw-like views, especially the HSL ranges as a
-  mask.
+  selectable; an eyedropper icon instead of "Pick"; Alt shows Camera Raw-like views,
+  especially the HSL ranges as a mask.
+- **Mouse wheel over the panel only scrolls it.** It never changes a slider value, on
+  the track or on the number (this replaces an earlier request for finer wheel steps over
+  the number).
 - **Three presets:**
   - **Reset:** camera default, as-shot WB, everything else zero.
   - **Auto:** auto WB, auto tone, auto NR (luma and chroma), lens corrections, CA removal:

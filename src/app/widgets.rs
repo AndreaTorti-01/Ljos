@@ -1,62 +1,14 @@
-//! Custom widgets: the editing slider (main / secondary, wheel, Alt views), the
+//! Custom widgets: the editing slider (main / secondary, Alt views), the
 //! histogram, the color grading wheel and canvas handles.
 
 use eframe::egui::{self, Color32, FontId, Pos2, Sense, Shape, Stroke, Vec2, epaint::Mesh};
 
 use super::theme;
 
-/// Mouse-wheel notches this frame (positive = up / away from the user).
-pub fn wheel_notches(ui: &egui::Ui) -> f32 {
-    ui.input(|i| {
-        i.events
-            .iter()
-            .map(|e| match e {
-                egui::Event::MouseWheel { unit, delta, .. } => match unit {
-                    egui::MouseWheelUnit::Line => delta.y,
-                    egui::MouseWheelUnit::Point => delta.y / 50.0,
-                    egui::MouseWheelUnit::Page => delta.y * 10.0,
-                },
-                _ => 0.0,
-            })
-            .sum()
-    })
-}
-
-/// Keeps scroll areas from also scrolling on a wheel event a widget used.
-pub fn consume_scroll(ui: &egui::Ui) {
-    ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_USED), true));
-}
-
-const WHEEL_USED: &str = "ljos-wheel-used";
-const PANEL_SCROLL: &str = "ljos-panel-scroll";
-
-/// Call before the panel's widgets: resets the per-frame "a slider used the wheel" flag.
-pub fn wheel_frame_start(ui: &egui::Ui) {
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_USED), false));
-}
-
-/// Call after the panel's widgets: a wheel event no slider took scrolled the panel.
-/// For a moment afterwards the wheel keeps scrolling even when a slider passes under
-/// the pointer, instead of editing it.
-pub fn wheel_frame_end(ui: &egui::Ui) {
-    let used = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(WHEEL_USED)).unwrap_or(false));
-    if !used && wheel_notches(ui) != 0.0 {
-        let t = ui.input(|i| i.time);
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(PANEL_SCROLL), t));
-    }
-}
-
-/// Whether the wheel may edit a slider now (the panel is not being scrolled).
-fn wheel_edits(ui: &egui::Ui) -> bool {
-    let last = ui.ctx().data(|d| d.get_temp::<f64>(egui::Id::unique(PANEL_SCROLL)).unwrap_or(f64::NEG_INFINITY));
-    ui.input(|i| i.time) - last > 0.6
-}
-
 /// An editing slider: label (double-click resets), track, value box.
 /// Main sliders are larger and brighter; secondary ones (refinements) are smaller and
-/// indented, so the two read apart at a glance. The wheel moves the value: coarse over
-/// the track, fine over the number.
+/// indented, so the two read apart at a glance. The mouse wheel never changes a value:
+/// over the panel it only scrolls.
 pub struct Slider<'a> {
     label: &'a str,
     v: &'a mut f32,
@@ -107,7 +59,6 @@ impl<'a> Slider<'a> {
         let (lo, hi) = (*range.start(), *range.end());
         let span = hi - lo;
         let fine = if decimals >= 2 { 0.01 } else if decimals == 1 { 0.1 } else { (span / 1000.0).max(1.0).round() };
-        let coarse = if logarithmic { 0.0 } else { (span / 100.0).max(fine) };
         let r = ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 let label_w = 92.0;
@@ -152,16 +103,7 @@ impl<'a> Slider<'a> {
                     })
                     .inner;
                 let track_hover = resp.hovered();
-                let wheel_ok = wheel_edits(ui);
-                if track_hover && coarse > 0.0 && wheel_ok {
-                    let n = wheel_notches(ui);
-                    if n != 0.0 {
-                        *v = (*v + n * coarse).clamp(lo, hi);
-                        changed = true;
-                        consume_scroll(ui);
-                    }
-                }
-                // Value box: fine wheel steps.
+                // Value box: drag for fine changes, or type a value.
                 let num = ui.add_sized(
                     [54.0, 18.0],
                     egui::DragValue::new(v)
@@ -170,14 +112,6 @@ impl<'a> Slider<'a> {
                         .suffix(suffix)
                         .speed((span / 400.0).max(fine * 0.5)),
                 );
-                if num.hovered() && wheel_ok {
-                    let n = wheel_notches(ui);
-                    if n != 0.0 {
-                        *v = (*v + n.signum() * n.abs().max(1.0).round() * fine).clamp(lo, hi);
-                        changed = true;
-                        consume_scroll(ui);
-                    }
-                }
                 let hot = lab_hover || track_hover || num.hovered() || resp.dragged() || num.dragged();
                 changed |= num.changed();
                 resp = resp.union(num);

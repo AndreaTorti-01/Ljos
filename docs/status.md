@@ -61,8 +61,8 @@ Requested by the owner (several were session-1 proposals):
   presence, HSL, grading, glow, mask tone sliders) and shows a warm grainy panel; grain
   starts at 42 with color 0.
 - **Panel:** sections separated by rules, no headers, nothing collapses; main and
-  secondary sliders styled differently; fine wheel steps over the number, coarse over the
-  track; WB eyedropper icon, Custom WB not selectable; Alt views (clipping, luminance,
+  secondary sliders styled differently; the mouse wheel only scrolls the panel (never
+  edits a slider); WB eyedropper icon, Custom WB not selectable; Alt views (clipping, luminance,
   sharpening mask, HSL range, mask).
 - **Export:** dialog behind a top-bar button, JPEG 4:2:0 by default (progressive,
   optimized), file-size estimate.
@@ -84,8 +84,6 @@ Requested by the owner (several were session-1 proposals):
   an error in the preview or the size estimate during an export fails that export (and
   `read_buffer` waits for all queued GPU work, so the histogram can stall during an
   export). Per-submission tracking would fix both.
-- **Wheel step under xdotool** was two steps per click in the headless tests (likely a
-  doubled X11 event); a real wheel should give one. Unverified on real hardware.
 - **Filmstrip thumbnails** are the camera's embedded previews: edits and crops don't show.
 - **Thumbnails are never evicted**, about 270 KB each. Thumbnail workers decode the full
   embedded JPEG; they could use the small EXIF thumbnail first.

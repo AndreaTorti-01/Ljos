@@ -41,7 +41,6 @@ impl Alt {
 
 pub fn edit_panels(app: &mut LjosApp, ui: &mut egui::Ui) {
     let mut alt = Alt { held: ui.input(|i| i.modifiers.alt), req: None };
-    widgets::wheel_frame_start(ui);
     ui.add_space(2.0);
     histogram(app, ui);
     widgets::rule(ui);
@@ -68,7 +67,6 @@ pub fn edit_panels(app: &mut LjosApp, ui: &mut egui::Ui) {
     masks(app, ui, &mut alt);
     // Room below the last row, so it scrolls fully into view.
     ui.add_space(48.0);
-    widgets::wheel_frame_end(ui);
     app.alt_view = alt.req;
 }
 
