@@ -309,6 +309,10 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
         proxy,
     };
     src.auto_xy = crate::auto::auto_white(&src);
+    {
+        let (a, b) = (crate::color::xy_to_temp_tint(src.as_shot_xy), crate::color::xy_to_temp_tint(src.auto_xy));
+        log::debug!("white balance: as shot {:.0} K / {:.0}, auto {:.0} K / {:.0}", a.0, a.1, b.0, b.1);
+    }
     src.noise = measure_noise(gpu, &src);
     log::debug!("noise table {:?}", src.noise);
     Ok(src)

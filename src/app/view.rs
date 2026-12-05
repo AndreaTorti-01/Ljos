@@ -374,10 +374,14 @@ impl LjosApp {
             ctx.request_repaint();
         }
 
-        // Advance the full-quality job.
+        // Advance the full-quality job, pausing while the user scrolls or drags something
+        // (a tile can take a while on a slow GPU, and the frame waits for it).
+        let busy = ctx.input(|i| i.pointer.any_down() || i.smooth_scroll_delta != Vec2::ZERO);
         if let Some((job, jsrc, jkey)) = &mut self.view.job {
             if *jkey != key || self.view.detail.as_ref().is_none_or(|d| d.rect != job.rect) {
                 self.view.job = None;
+            } else if busy {
+                ctx.request_repaint_after(Duration::from_millis(100));
             } else if self.renderer.step(&self.gpu, jsrc, job) {
                 let (job, jsrc, jkey) = self.view.job.take().unwrap();
                 let frame = render::output_size(&jsrc, &job.settings, job.opts.scale);

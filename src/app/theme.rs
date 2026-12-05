@@ -13,7 +13,7 @@ pub const CANVAS: Color32 = Color32::from_rgb(20, 20, 22);
 pub const TEXT: Color32 = Color32::from_rgb(222, 220, 216);
 pub const TEXT_WEAK: Color32 = Color32::from_rgb(140, 138, 134);
 /// Panel background while a film look is active.
-pub const FILM_PANEL: Color32 = Color32::from_rgb(40, 33, 26);
+pub const FILM_PANEL: Color32 = Color32::from_rgb(47, 37, 27);
 
 pub const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo-256.png");
 
@@ -104,7 +104,7 @@ pub fn grain_texture(ctx: &egui::Context) -> egui::TextureHandle {
             st ^= st >> 17;
             st ^= st << 5;
             let v = (st >> 24) as u8;
-            Color32::from_rgba_unmultiplied(255, 236, 205, v / 14)
+            Color32::from_rgba_unmultiplied(255, 232, 196, v / 9)
         })
         .collect();
     let opts = egui::TextureOptions { wrap_mode: egui::TextureWrapMode::Repeat, ..egui::TextureOptions::NEAREST };

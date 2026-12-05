@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use ljos::{color, export, gpu::Gpu, lens::LensCorrection, raw, render, settings::Settings};
 
 fn usage() -> ! {
-    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto]\n         [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
+    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
     std::process::exit(2)
 }
 
@@ -19,8 +19,14 @@ fn cli_render(args: &[String]) -> Result<()> {
     let mut s = ljos::xmp::read(&input)?.unwrap_or_default();
     let mut sets: Vec<String> = Vec::new();
     let mut variants: Option<String> = None;
+    let mut estimate = false;
     let mut i = 2;
     while i < args.len() {
+        if args[i] == "--estimate" {
+            estimate = true;
+            i += 1;
+            continue;
+        }
         let v = args.get(i + 1).context("missing value")?;
         match args[i].as_str() {
             "--long" => o.long_edge = v.parse()?,
@@ -75,9 +81,16 @@ fn cli_render(args: &[String]) -> Result<()> {
         }
         return Ok(());
     }
+    if estimate {
+        let e = export::estimate_size(&gpu, &mut r, &src, &s, &o, output.clone(), film_for(&s), lens.as_ref())?;
+        eprintln!("estimated size: {e} bytes");
+    }
     let img = export::render_image(&gpu, &mut r, &src, &s, output.clone(), film_for(&s), lens.as_ref(), o.long_edge)?;
     let t3 = t0.elapsed();
     export::save(&out, &img, &o, &output, &src.meta)?;
+    if estimate {
+        eprintln!("actual size: {} bytes", std::fs::metadata(&out)?.len());
+    }
     eprintln!(
         "{}x{} decode {:.2?} load {:.2?} render {:.2?} total {:.2?} lens {:?}",
         img.w,

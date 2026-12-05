@@ -176,8 +176,9 @@ shader.
 - **Exports:** EXIF (kamadak experimental writer) and an embedded ICC profile.
   - JPEG: mozjpeg, progressive, optimized Huffman tables and scans, trellis; 4:2:0 by
     default (4:4:4 optional).
-  - The dialog estimates the file size: five 320 px patches are rendered at export
-    scale (Full quality), encoded, and their bytes per pixel extrapolated.
+  - The dialog estimates the file size: a 6 × 6 grid of 160 px patches is rendered at export
+    scale (Full quality), joined and encoded once, and the bytes per pixel extrapolated
+    (within 1–8 % on the samples; `ljos render ... --estimate` compares).
   - TIFF: 16-bit, deflate.
   - PNG: 16-bit.
 

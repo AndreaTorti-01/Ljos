@@ -682,7 +682,9 @@ impl LjosApp {
             {
                 self.view.set_100(None);
             }
-            ui.label(egui::RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).color(theme::TEXT_WEAK).size(11.5));
+            if self.source().is_some() {
+                ui.label(egui::RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).color(theme::TEXT_WEAK).size(11.5));
+            }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(4.0);
@@ -812,9 +814,9 @@ impl eframe::App for LjosApp {
 
         egui::Panel::top("top").exact_size(40.0).show(ui, |ui| self.top_bar(ui));
         if self.prefs.filmstrip_left {
-            egui::Panel::left("filmstrip").resizable(true).default_size(170.0).size_range(110.0..=360.0).show(ui, |ui| self.filmstrip(ui, true));
+            egui::Panel::left("filmstrip").resizable(false).exact_size(150.0).show(ui, |ui| self.filmstrip(ui, true));
         } else {
-            egui::Panel::bottom("filmstrip").resizable(true).default_size(104.0).size_range(70.0..=260.0).show(ui, |ui| self.filmstrip(ui, false));
+            egui::Panel::bottom("filmstrip").resizable(false).exact_size(100.0).show(ui, |ui| self.filmstrip(ui, false));
         }
         let film = self.settings.film != FilmProfile::None;
         let mut frame_panel = egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(10, 6));

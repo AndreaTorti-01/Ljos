@@ -25,6 +25,32 @@ pub fn wheel_notches(ui: &egui::Ui) -> f32 {
 /// Keeps scroll areas from also scrolling on a wheel event a widget used.
 pub fn consume_scroll(ui: &egui::Ui) {
     ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_USED), true));
+}
+
+const WHEEL_USED: &str = "ljos-wheel-used";
+const PANEL_SCROLL: &str = "ljos-panel-scroll";
+
+/// Call before the panel's widgets: resets the per-frame "a slider used the wheel" flag.
+pub fn wheel_frame_start(ui: &egui::Ui) {
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(WHEEL_USED), false));
+}
+
+/// Call after the panel's widgets: a wheel event no slider took scrolled the panel.
+/// For a moment afterwards the wheel keeps scrolling even when a slider passes under
+/// the pointer, instead of editing it.
+pub fn wheel_frame_end(ui: &egui::Ui) {
+    let used = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(WHEEL_USED)).unwrap_or(false));
+    if !used && wheel_notches(ui) != 0.0 {
+        let t = ui.input(|i| i.time);
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique(PANEL_SCROLL), t));
+    }
+}
+
+/// Whether the wheel may edit a slider now (the panel is not being scrolled).
+fn wheel_edits(ui: &egui::Ui) -> bool {
+    let last = ui.ctx().data(|d| d.get_temp::<f64>(egui::Id::unique(PANEL_SCROLL)).unwrap_or(f64::NEG_INFINITY));
+    ui.input(|i| i.time) - last > 0.6
 }
 
 /// An editing slider: label (double-click resets), track, value box.
@@ -123,7 +149,8 @@ impl<'a> Slider<'a> {
                     })
                     .inner;
                 let track_hover = resp.hovered();
-                if track_hover && coarse > 0.0 {
+                let wheel_ok = wheel_edits(ui);
+                if track_hover && coarse > 0.0 && wheel_ok {
                     let n = wheel_notches(ui);
                     if n != 0.0 {
                         *v = (*v + n * coarse).clamp(lo, hi);
@@ -140,7 +167,7 @@ impl<'a> Slider<'a> {
                         .suffix(suffix)
                         .speed((span / 400.0).max(fine * 0.5)),
                 );
-                if num.hovered() {
+                if num.hovered() && wheel_ok {
                     let n = wheel_notches(ui);
                     if n != 0.0 {
                         *v = (*v + n.signum() * n.abs().max(1.0).round() * fine).clamp(lo, hi);
