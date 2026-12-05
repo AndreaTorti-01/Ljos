@@ -96,7 +96,8 @@ fn parse_lut(gz: &[u8]) -> anyhow::Result<FilmLut> {
 /// Switching film profile sets the grain and glow sliders to the stock's character
 /// (and back to neutral when leaving it).
 /// Values measured against spektrafilm's Kodak Gold 200 (grain: log-exposure std 0.133
-/// at grey with 6 µm pixels of a 36 mm frame, correlated RGB; halation: σ 65 µm, red 0.08).
+/// at grey with 6 µm pixels of a 36 mm frame = amount 53, correlated RGB = color 100;
+/// halation: σ 65 µm, red 0.08).
 pub fn apply_profile_effects(old: FilmProfile, new: FilmProfile, e: &mut Effects) {
     if old == new {
         return;
@@ -104,10 +105,13 @@ pub fn apply_profile_effects(old: FilmProfile, new: FilmProfile, e: &mut Effects
     let d = Effects::default();
     match new {
         FilmProfile::KodakGold200 => {
-            e.grain_amount = 53.0;
+            // 53 matches spektrafilm's measured strength at middle grey; the starting
+            // point is a little below it (owner's preference), monochrome (the measured
+            // colour structure is still available on the Color slider, 100 = measured).
+            e.grain_amount = 42.0;
             e.grain_size = 15.0;
             e.grain_roughness = 0.0;
-            e.grain_color = 100.0;
+            e.grain_color = 0.0;
             e.glow_amount = 32.0;
             e.glow_size = 31.0;
             e.glow_threshold = 0.0;

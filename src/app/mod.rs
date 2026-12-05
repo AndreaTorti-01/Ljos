@@ -482,14 +482,13 @@ impl LjosApp {
         }
         let opts = RenderOpts {
             scale,
+            quality: render::Quality::Full,
             target: Target::Display,
             output: self.display.clone(),
             overlay: key.overlay,
             film: if rs.film == crate::settings::FilmProfile::None { None } else { self.film.clone() },
         };
-        let mut enc = self.gpu.encoder();
-        let out = self.renderer.render(&self.gpu, &mut enc, &src, &rs, &opts, self.lens.as_ref());
-        self.gpu.queue.submit([enc.finish()]);
+        let out = self.renderer.render(&self.gpu, &src, &rs, &opts, self.lens.as_ref(), None);
         // egui composites in gamma space: it wants the already encoded values as is.
         let view = out.texture.create_view(&wgpu::TextureViewDescriptor {
             usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),

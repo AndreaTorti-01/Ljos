@@ -11,7 +11,7 @@ use crate::color::{OutputSpace, OutputTransform};
 use crate::gpu::Gpu;
 use crate::lens::LensCorrection;
 use crate::raw::PhotoMeta;
-use crate::render::{RenderOpts, Renderer, Source, Target};
+use crate::render::{Quality, RenderOpts, Renderer, Source, Target};
 use crate::settings::Settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -50,7 +50,7 @@ impl Default for ExportOptions {
         Self {
             format: Format::Jpeg,
             quality: 92,
-            full_chroma: true,
+            full_chroma: false,
             space: OutputSpace::Srgb,
             long_edge: 0,
             folder: PathBuf::new(),
@@ -101,10 +101,8 @@ pub fn render_image(
     let (fw, fh) = crate::render::output_size(src, s, 1.0);
     let long = fw.max(fh);
     let scale = if long_edge == 0 || long_edge >= long { 1.0 } else { long_edge as f32 / long as f32 };
-    let opts = RenderOpts { scale, target: Target::Export, output, overlay: (0, 0), film };
-    let mut enc = gpu.encoder();
-    let out = renderer.render(gpu, &mut enc, src, s, &opts, lens);
-    gpu.submit_wait(enc);
+    let opts = RenderOpts { scale, quality: Quality::Full, target: Target::Export, output, overlay: (0, 0), film };
+    let out = renderer.render(gpu, src, s, &opts, lens, None);
     let bytes = gpu.read_texture(&out.texture, 8);
     renderer.pool.clear();
     anyhow::ensure!(

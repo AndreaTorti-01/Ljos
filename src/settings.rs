@@ -26,6 +26,8 @@ pub struct Basic {
     pub texture: f32,
     pub clarity: f32,
     pub dehaze: f32,
+    pub vibrance: f32,   // -100..100
+    pub saturation: f32, // -100..100
 }
 
 impl Default for Basic {
@@ -43,6 +45,8 @@ impl Default for Basic {
             texture: 0.0,
             clarity: 0.0,
             dehaze: 0.0,
+            vibrance: 0.0,
+            saturation: 0.0,
         }
     }
 }
@@ -60,19 +64,25 @@ pub struct Detail {
     pub nr_chroma_detail: f32,
 }
 
+/// Camera default ("Reset"): no sharpening, no noise reduction.
 impl Default for Detail {
     fn default() -> Self {
         Self {
-            sharpen_amount: 40.0,
+            sharpen_amount: 0.0,
             sharpen_radius: 1.0,
             sharpen_detail: 25.0,
             sharpen_masking: 0.0,
             nr_luma: 0.0,
             nr_luma_detail: 50.0,
-            nr_chroma: 25.0,
+            nr_chroma: 0.0,
             nr_chroma_detail: 50.0,
         }
     }
+}
+
+impl Detail {
+    /// Capture sharpening of the Auto and film presets (Camera Raw's defaults).
+    pub const SHARPEN_AMOUNT: f32 = 40.0;
 }
 
 /// One control point of the HSL tool. Center and widths live in an OkLCh-derived
@@ -150,14 +160,15 @@ pub struct Optics {
     pub remove_ca: bool,
 }
 
+/// Camera default ("Reset"): no lens corrections.
 impl Default for Optics {
     fn default() -> Self {
         Self {
-            enable_profile: true,
+            enable_profile: false,
             lens_override: String::new(),
             distortion: 100.0,
             vignetting: 100.0,
-            remove_ca: true,
+            remove_ca: false,
         }
     }
 }
@@ -268,6 +279,8 @@ pub struct Mask {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Settings {
+    /// The look preset these settings came from; `Custom` once edited by hand.
+    pub preset: Preset,
     pub film: FilmProfile,
     pub basic: Basic,
     pub detail: Detail,
@@ -286,6 +299,32 @@ impl Default for Mask {
             enabled: true,
             shape: MaskShape::Radial { cx: 0.5, cy: 0.33, rx: 0.2, ry: 0.15, angle: 0.0, feather: 50.0, invert: false },
             adjust: LocalAdjust::default(),
+        }
+    }
+}
+
+/// Starting points offered in the panel. `Custom` is never chosen, only reached by
+/// editing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Preset {
+    /// Camera default: as-shot white balance, everything else at zero.
+    #[default]
+    Reset,
+    /// Auto white balance, tone and noise reduction, lens and CA corrections.
+    Auto,
+    /// Kodak Gold 200 film look, with the look-defining controls locked.
+    KodakGold200,
+    Custom,
+}
+
+impl Preset {
+    pub const CHOOSABLE: [Preset; 3] = [Preset::Reset, Preset::Auto, Preset::KodakGold200];
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Reset => "Reset",
+            Preset::Auto => "Auto",
+            Preset::KodakGold200 => "Kodak Gold 200",
+            Preset::Custom => "Custom",
         }
     }
 }

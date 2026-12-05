@@ -123,7 +123,7 @@ pub fn photo_for(path: PathBuf) -> Photo {
 
 /// Free destination name inside `dir` for `name` (and for its sidecar).
 fn free_name(dir: &Path, name: &str) -> PathBuf {
-    let free = |p: &PathBuf| !p.exists() && !xmp::sidecar_path(p).exists();
+    let free = |p: &PathBuf| !p.exists() && !xmp::sidecar_path(p).exists() && !xmp::adobe_sidecar_path(p).exists();
     let p = dir.join(name);
     if free(&p) {
         return p;
@@ -135,7 +135,7 @@ fn free_name(dir: &Path, name: &str) -> PathBuf {
     (1..).map(|i| dir.join(format!("{stem}-{i}{ext}"))).find(free).unwrap()
 }
 
-/// Moves a raw file and its sidecar into `<folder>/Rejected/`. Returns the new raw path.
+/// Moves a raw file and its sidecars (`.xmp2`, and an Adobe `.xmp` if any) into `<folder>/Rejected/`. Returns the new raw path.
 /// A photo already inside a `Rejected` folder stays where it is. Nothing is deleted:
 /// the sidecar moves first, and back again if the raw cannot follow.
 pub fn move_to_rejected(path: &Path) -> Result<PathBuf> {
@@ -147,19 +147,29 @@ pub fn move_to_rejected(path: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let name = path.file_name().context("no file name")?.to_string_lossy().into_owned();
     let dest = free_name(&dir, &name);
-    let sc = xmp::sidecar_path(path);
-    let dsc = xmp::sidecar_path(&dest);
-    let moved_sc = if sc.exists() {
-        anyhow::ensure!(!dsc.exists(), "{} already exists", dsc.display());
-        std::fs::rename(&sc, &dsc).with_context(|| format!("moving {}", sc.display()))?;
-        true
-    } else {
-        false
-    };
-    if let Err(e) = std::fs::rename(path, &dest) {
-        if moved_sc {
-            let _ = std::fs::rename(&dsc, &sc);
+    // Sidecars first (Ljós's .xmp2 and any Adobe .xmp), then the raw; undo on failure.
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let undo = |moved: &[(PathBuf, PathBuf)]| {
+        for (from, to) in moved.iter().rev() {
+            let _ = std::fs::rename(to, from);
         }
+    };
+    for side in [xmp::sidecar_path, xmp::adobe_sidecar_path] {
+        let (sc, dsc) = (side(path), side(&dest));
+        if sc.exists() {
+            if dsc.exists() {
+                undo(&moved);
+                anyhow::bail!("{} already exists", dsc.display());
+            }
+            if let Err(e) = std::fs::rename(&sc, &dsc) {
+                undo(&moved);
+                return Err(e).with_context(|| format!("moving {}", sc.display()));
+            }
+            moved.push((sc, dsc));
+        }
+    }
+    if let Err(e) = std::fs::rename(path, &dest) {
+        undo(&moved);
         return Err(e).with_context(|| format!("moving {}", path.display()));
     }
     Ok(dest)
@@ -176,6 +186,7 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         let raw = d.join("A.NEF");
         std::fs::write(&raw, b"x").unwrap();
+        std::fs::write(d.join("A.xmp"), b"<adobe/>").unwrap();
         crate::xmp::write(&raw, &crate::settings::Settings::default(), Some(-1)).unwrap();
         assert!(photo_for(raw.clone()).rejected);
         std::fs::create_dir_all(d.join(REJECTED_DIR)).unwrap();
@@ -183,6 +194,7 @@ mod tests {
         let dest = move_to_rejected(&raw).unwrap();
         assert_eq!(dest, d.join(REJECTED_DIR).join("A-1.NEF"));
         assert!(dest.exists() && !raw.exists());
+        assert!(d.join(REJECTED_DIR).join("A-1.xmp2").exists());
         assert!(d.join(REJECTED_DIR).join("A-1.xmp").exists());
         assert_eq!(std::fs::read(d.join(REJECTED_DIR).join("A.NEF")).unwrap(), b"old");
         std::fs::remove_dir_all(&d).unwrap();

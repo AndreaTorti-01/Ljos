@@ -3,7 +3,7 @@
 // leave it out of their derived layout.)
 
 struct Params {
-    out_size: vec4<f32>,     // work w, h, scale (work px per full-res px), work long side
+    out_size: vec4<f32>,     // region w, h, scale (work px per full-res px), long side of the whole frame
     src_size: vec4<f32>,     // src w, h, mip count, lod bias
     out_to_ori0: vec4<f32>,  // affine: oriented px = M * (x, y, 1)
     out_to_ori1: vec4<f32>,
@@ -38,6 +38,8 @@ struct Params {
     out_mat2: vec4<f32>,
     counts: vec4<u32>,       // masks, hsl points, overlay mode, overlay index
     flags: vec4<u32>,        // film LUT on, _, _, _
+    region: vec4<f32>,       // origin of the processed region in the whole frame (x, y), whole frame w, h
+    basic3: vec4<f32>,       // vibrance, saturation (-1..1), _, _
 };
 
 @group(0) @binding(0) var<uniform> P: Params;
@@ -68,7 +70,7 @@ fn cam_matrix(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(P.cam0.xyz, c), dot(P.cam1.xyz, c), dot(P.cam2.xyz, c));
 }
 
-// Output pixel center -> oriented image px.
+// Region-local pixel center -> oriented image px (the region origin is in the affine).
 fn out_to_ori(p: vec2<f32>) -> vec2<f32> {
     let q = vec3<f32>(p, 1.0);
     return vec2<f32>(dot(P.out_to_ori0.xyz, q), dot(P.out_to_ori1.xyz, q));

@@ -54,6 +54,8 @@ pub struct GpuParams {
     pub out_mat2: [f32; 4],
     pub counts: [u32; 4],
     pub flags: [u32; 4],
+    pub region: [f32; 4],
+    pub basic3: [f32; 4],
 }
 
 #[repr(C)]
@@ -122,6 +124,8 @@ pub struct Source {
     pub noise: [[f32; 2]; NOISE_LEVELS],
     pub meta: PhotoMeta,
     pub turns: u8,
+    /// Camera orientation mirrors horizontally (before `turns`).
+    pub flip: bool,
     pub proxy: Proxy,
 }
 
@@ -301,6 +305,7 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
         noise: [[0.0; 2]; NOISE_LEVELS],
         meta: raw.meta.clone(),
         turns: raw.orientation_turns,
+        flip: raw.orientation_flip,
         proxy,
     };
     src.auto_xy = crate::auto::auto_white(&src);
@@ -320,7 +325,7 @@ fn measure_noise(gpu: &Gpu, src: &Source) -> [[f32; 2]; NOISE_LEVELS] {
     // Work in sensor orientation for simplicity.
     let extra = (4 - src.turns) % 4;
     s.geometry.quarter_turns = extra;
-    let params = build_params(src, &s, &RenderOpts::stats(), None, cw, ch);
+    let params = build_params(src, &s, &RenderOpts::stats(), None, 1.0, [0, 0, cw, ch], (cw, ch));
     let pb = gpu.uniform(&params);
     let mut pool = TexPool::default();
     let a = pool.get(gpu, "stA", cw, ch, F::Rgba16Float);
@@ -394,13 +399,24 @@ pub enum Target {
     Stats,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Quality {
+    /// Processed at the output scale from the mip chain: quick, used while interacting.
+    Fast,
+    /// Processed at full resolution and downscaled with Lanczos-3: what an export of
+    /// that size shows (detail, sharpening, noise and grain included).
+    Full,
+}
+
 #[derive(Clone, Debug)]
 pub struct RenderOpts {
-    /// Work pixels per full-resolution pixel (≤ 1).
+    /// Output pixels per full-resolution pixel (≤ 1).
     pub scale: f32,
+    pub quality: Quality,
     pub target: Target,
     pub output: std::sync::Arc<OutputTransform>,
-    /// 0 none, 1 mask, 2 hsl point
+    /// 0 none, 1 mask, 2 hsl point, 3 highlight clipping, 4 shadow clipping,
+    /// 5 luminance (sharpening), 6 sharpening edge mask.
     pub overlay: (u32, u32),
     pub film: Option<std::sync::Arc<crate::film::FilmLut>>,
 }
@@ -409,6 +425,7 @@ impl RenderOpts {
     pub fn stats() -> Self {
         Self {
             scale: 1.0,
+            quality: Quality::Fast,
             target: Target::Stats,
             output: std::sync::Arc::new(OutputTransform::standard(color::OutputSpace::ProPhoto)),
             overlay: (0, 0),
@@ -426,14 +443,19 @@ pub fn output_size(src: &Source, s: &Settings, scale: f32) -> (u32, u32) {
     (w, h)
 }
 
-/// Affine (2x3) mapping oriented px -> sensor px for `turns` clockwise quarter turns.
-pub fn orient_affine(turns: u8, sw: f32, sh: f32) -> [[f32; 3]; 2] {
-    match turns % 4 {
+/// Affine (2x3) mapping oriented px -> sensor px for an image mirrored horizontally
+/// (if `flip`) and then turned `turns` clockwise quarter turns.
+pub fn orient_affine(turns: u8, flip: bool, sw: f32, sh: f32) -> [[f32; 3]; 2] {
+    let mut a = match turns % 4 {
         1 => [[0.0, 1.0, 0.0], [-1.0, 0.0, sh]],
         2 => [[-1.0, 0.0, sw], [0.0, -1.0, sh]],
         3 => [[0.0, -1.0, sw], [1.0, 0.0, 0.0]],
         _ => [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    };
+    if flip {
+        a[0] = [-a[0][0], -a[0][1], sw - a[0][2]];
     }
+    a
 }
 
 /// Applies a 2x3 affine.
@@ -453,7 +475,7 @@ pub fn invert_affine(a: &[[f32; 3]; 2]) -> [[f32; 3]; 2] {
 
 /// Oriented px -> sensor px (ignoring lens distortion), for the eyedropper.
 pub fn ori_to_sensor(src: &Source, s: &Settings, p: [f32; 2]) -> [f32; 2] {
-    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.w as f32, src.h as f32);
+    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.flip, src.w as f32, src.h as f32);
     apply_affine(&b, p)
 }
 
@@ -484,18 +506,35 @@ pub fn glow_sigma(size: f32) -> f32 {
     0.0005 * (6.0 * size / 100.0).exp2()
 }
 
-pub fn build_params(src: &Source, s: &Settings, o: &RenderOpts, lens: Option<&LensCorrection>, ww: u32, wh: u32) -> GpuParams {
+/// Parameters for processing `region` (x, y, w, h in px at `scale`) of a whole frame
+/// of `full` px at that scale.
+pub fn build_params(
+    src: &Source,
+    s: &Settings,
+    o: &RenderOpts,
+    lens: Option<&LensCorrection>,
+    scale: f32,
+    region: [u32; 4],
+    full: (u32, u32),
+) -> GpuParams {
     let mut p = GpuParams::default();
     let (ow, oh) = src.oriented_size(s.geometry.quarter_turns);
+    let (ww, wh) = full;
     let long = ww.max(wh) as f32;
-    p.out_size = [ww as f32, wh as f32, o.scale, long];
+    p.out_size = [region[2] as f32, region[3] as f32, scale, long];
     // Mip level for downscaled sampling.
-    let lod = (1.0 / o.scale.max(1e-6)).log2().max(0.0);
+    let lod = (1.0 / scale.max(1e-6)).log2().max(0.0);
     p.src_size = [src.w as f32, src.h as f32, src.mips as f32, if lod < 0.25 { 0.0 } else { lod }];
-    let a = out_to_ori_affine(src, s, ww, wh);
+    let mut a = out_to_ori_affine(src, s, ww, wh);
+    // Region-local px -> whole-frame px -> oriented px.
+    let (rx, ry) = (region[0] as f32, region[1] as f32);
+    for row in &mut a {
+        row[2] += row[0] * rx + row[1] * ry;
+    }
     p.out_to_ori0 = [a[0][0], a[0][1], a[0][2], 0.0];
     p.out_to_ori1 = [a[1][0], a[1][1], a[1][2], 0.0];
-    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.w as f32, src.h as f32);
+    p.region = [rx, ry, ww as f32, wh as f32];
+    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.flip, src.w as f32, src.h as f32);
     p.ori_to_src0 = [b[0][0], b[0][1], b[0][2], 0.0];
     p.ori_to_src1 = [b[1][0], b[1][1], b[1][2], 0.0];
     p.ori_size = [ow as f32, oh as f32, 1.0 / ow.max(oh) as f32, 0.0];
@@ -516,6 +555,7 @@ pub fn build_params(src: &Source, s: &Settings, o: &RenderOpts, lens: Option<&Le
     p.basic0 = [b.exposure, b.contrast / 100.0, b.highlights / 100.0, b.shadows / 100.0];
     p.basic1 = [b.whites / 100.0, b.blacks / 100.0, b.texture / 100.0, b.clarity / 100.0];
     p.basic2 = [b.dehaze / 100.0, 0.0, 0.0, 0.0];
+    p.basic3 = [b.vibrance / 100.0, b.saturation / 100.0, 0.0, 0.0];
 
     let d = &s.detail;
     p.sharpen = [d.sharpen_amount / 100.0, d.sharpen_radius, d.sharpen_detail / 100.0, d.sharpen_masking / 100.0];
@@ -708,25 +748,170 @@ impl Default for Renderer {
     }
 }
 
+/// Largest processed tile side (px at the processing scale), margins excluded. Bounds
+/// GPU memory: about 8 intermediate rgba16f textures of the tile with its margins.
+const TILE: u32 = 2048;
+
+fn tile_size() -> u32 {
+    // LJOS_TILE overrides it (testing tile seams).
+    static T: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *T.get_or_init(|| std::env::var("LJOS_TILE").ok().and_then(|v| v.parse().ok()).unwrap_or(TILE))
+}
+
+/// One piece of a render: a region processed with its margins, and the output pixels
+/// it is responsible for.
+#[derive(Clone, Copy, Debug)]
+struct Tile {
+    /// Processed region (x, y, w, h) in px of the whole frame at the processing scale.
+    region: [u32; 4],
+    /// Output pixels written (x, y, w, h), in px of the whole frame at the output scale.
+    out: [u32; 4],
+}
+
+/// Per-render GPU data shared by all tiles.
+struct Globals {
+    masks: wgpu::Buffer,
+    hsl: wgpu::Buffer,
+    tone: wgpu::Buffer,
+    trc: wgpu::Buffer,
+    /// Dehaze airlight (written by the prepass).
+    abuf: wgpu::Buffer,
+    /// Halation field of the whole frame (prepass), if glow is on.
+    glow: Option<(wgpu::Texture, wgpu::TextureView)>,
+    dehaze: bool,
+}
+
+/// A render in progress: `Renderer::step` processes one tile at a time, so a long
+/// full-quality render does not stall the UI.
+pub struct Job {
+    pub texture: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    /// Output rectangle (x, y, w, h) in px of the whole frame at `opts.scale`.
+    pub rect: [u32; 4],
+    pub opts: RenderOpts,
+    settings: Settings,
+    lens: Option<LensCorrection>,
+    /// Processing scale (1 for full quality below 100 %, else the output scale).
+    pscale: f32,
+    /// Whole frame at the processing scale.
+    full: (u32, u32),
+    /// Source px per output px when downscaling after processing.
+    ds: Option<(f32, f32)>,
+    tiles: Vec<Tile>,
+    next: usize,
+    g: Globals,
+}
+
+impl Job {
+    pub fn done(&self) -> bool {
+        self.next >= self.tiles.len()
+    }
+    pub fn progress(&self) -> f32 {
+        self.next as f32 / self.tiles.len().max(1) as f32
+    }
+}
+
+fn nr_levels(d: &crate::settings::Detail, scale: f32) -> usize {
+    let koff = (1.0 / scale).log2().max(0.0);
+    let top = if d.nr_chroma > 0.0 { CHROMA_LEVELS } else { LUMA_LEVELS };
+    ((top - koff).ceil().max(1.0) as usize).min(10)
+}
+
+fn any_mask(s: &Settings, f: &dyn Fn(&crate::settings::LocalAdjust) -> f32) -> bool {
+    s.masks.iter().any(|m| m.enabled && f(&m.adjust) != 0.0)
+}
+
+/// Guided-filter radii (work px) of the active local-contrast tools: tone, clarity,
+/// texture, dehaze (0 = off).
+fn gf_radii(s: &Settings, scale: f32, long: f32) -> [f32; 4] {
+    let b = &s.basic;
+    [
+        long * 0.03,
+        if b.clarity != 0.0 || any_mask(s, &|a| a.clarity) { long * 0.01 } else { 0.0 },
+        if b.texture != 0.0 || any_mask(s, &|a| a.texture) { (3.0 * scale).max(1.0) + long * 0.0006 } else { 0.0 },
+        if b.dehaze != 0.0 || any_mask(s, &|a| a.dehaze) { long * 0.02 } else { 0.0 },
+    ]
+}
+
+/// Margin (px) a region needs around its output so that its result equals that of
+/// the whole frame, and the alignment of its origin (guided-filter blocks).
+fn margins(s: &Settings, scale: f32, long: f32) -> (u32, u32) {
+    let d = &s.detail;
+    let mut nr_luma = 0u32;
+    let mut nr_chroma = 0u32;
+    if d.nr_luma > 0.0 || d.nr_chroma > 0.0 {
+        let n = nr_levels(d, scale) as u32;
+        let nl = n.min(((LUMA_LEVELS - (1.0 / scale).log2().max(0.0)).ceil().max(1.0)) as u32);
+        nr_luma = 2 * ((1u32 << nl) - 1);
+        nr_chroma = 2 * ((1u32 << n) - 1);
+    }
+    let mut gf = 0u32;
+    let mut kmax = 0;
+    for r in gf_radii(s, scale, long) {
+        if r > 0.0 {
+            let (k, rr) = gf_level(r);
+            gf = gf.max((2 * rr as u32 + 1) * (1u32 << k));
+            kmax = kmax.max(k);
+        }
+    }
+    // Luma NR feeds the guided filters; chroma NR (coarser) barely changes luminance.
+    ((nr_luma + gf).max(nr_chroma) + 12, 1u32 << kmax.max(3))
+}
+
+/// Splits `0..len` into near-equal pieces of at most `max`.
+fn split(start: u32, len: u32, max: u32) -> Vec<(u32, u32)> {
+    let n = len.div_ceil(max.max(1)).max(1);
+    let step = len.div_ceil(n);
+    (0..n).map(|i| (start + i * step, (start + (i + 1) * step).min(start + len))).filter(|(a, b)| b > a).collect()
+}
+
 impl Renderer {
     pub fn new() -> Self {
         Self { pool: TexPool::default() }
     }
 
-    /// Records the full pipeline; returns the output texture (rgba8unorm for display,
-    /// rgba16uint for export). The caller submits.
+    /// Renders `rect` (x, y, w, h in output px; None = the whole frame) to completion.
+    /// The caller submits nothing: every tile is submitted as it is recorded.
     pub fn render(
         &mut self,
         gpu: &Gpu,
-        enc: &mut wgpu::CommandEncoder,
         src: &Source,
         s: &Settings,
         o: &RenderOpts,
         lens: Option<&LensCorrection>,
+        rect: Option<[u32; 4]>,
     ) -> RenderOutput {
-        let (ww, wh) = output_size(src, s, o.scale);
-        let params = build_params(src, s, o, lens, ww, wh);
-        let pb = gpu.uniform(&params);
+        let mut job = self.begin(gpu, src, s, o, lens, rect);
+        while !self.step(gpu, src, &mut job) {}
+        RenderOutput { w: job.rect[2], h: job.rect[3], texture: job.texture, view: job.view }
+    }
+
+    /// Prepares a render: output texture, shared buffers, the whole-frame prepass
+    /// (dehaze airlight, glow) and the tile list.
+    pub fn begin(
+        &mut self,
+        gpu: &Gpu,
+        src: &Source,
+        s: &Settings,
+        o: &RenderOpts,
+        lens: Option<&LensCorrection>,
+        rect: Option<[u32; 4]>,
+    ) -> Job {
+        let (zw, zh) = output_size(src, s, o.scale);
+        let rect = match rect {
+            Some(r) => {
+                let x = r[0].min(zw - 1);
+                let y = r[1].min(zh - 1);
+                [x, y, r[2].clamp(1, zw - x), r[3].clamp(1, zh - y)]
+            }
+            None => [0, 0, zw, zh],
+        };
+        let pscale = if o.quality == Quality::Full && o.scale < 0.999 { 1.0 } else { o.scale };
+        let full = output_size(src, s, pscale);
+        let ds = (pscale > o.scale + 1e-6).then(|| (full.0 as f32 / zw as f32, full.1 as f32 / zh as f32));
+        let long = full.0.max(full.1) as f32;
+
+        // Shared buffers.
         let mut masks = masks_gpu(src, s);
         if masks.is_empty() {
             masks.push(GpuMask::default());
@@ -735,22 +920,214 @@ impl Renderer {
         if hsl.is_empty() {
             hsl.push(GpuHsl::default());
         }
-        let mb = gpu.storage(&masks, wgpu::BufferUsages::empty());
-        let hb = gpu.storage(&hsl, wgpu::BufferUsages::empty());
         let tone_lut = tone::build_lut(&tone::ToneParams {
             contrast: s.basic.contrast as f64 / 100.0,
             whites: s.basic.whites as f64 / 100.0,
             blacks: s.basic.blacks as f64 / 100.0,
         });
-        let tb = gpu.storage(&tone_lut, wgpu::BufferUsages::empty());
-        let trc = gpu.storage(&o.output.trc_lut, wgpu::BufferUsages::empty());
-        let abuf = gpu.storage(&[[1.0f32; 4]; 4], wgpu::BufferUsages::empty());
+        let dehaze = gf_radii(s, pscale, long)[3] > 0.0;
+        let mut g = Globals {
+            masks: gpu.storage(&masks, wgpu::BufferUsages::empty()),
+            hsl: gpu.storage(&hsl, wgpu::BufferUsages::empty()),
+            tone: gpu.storage(&tone_lut, wgpu::BufferUsages::empty()),
+            trc: gpu.storage(&o.output.trc_lut, wgpu::BufferUsages::empty()),
+            abuf: gpu.storage(&[[1.0f32; 4]; 4], wgpu::BufferUsages::empty()),
+            glow: None,
+            dehaze,
+        };
+
+        // Whole-frame prepass at reduced scales: things that depend on the whole image.
+        let mut enc = gpu.encoder();
+        let whole = |gpu: &Gpu, enc: &mut wgpu::CommandEncoder, pool: &mut TexPool, g: &Globals, name: &str, sc: f32| {
+            let (w, h) = output_size(src, s, sc);
+            let pb = gpu.uniform(&build_params(src, s, o, lens, sc, [0, 0, w, h], (w, h)));
+            let t = pool.get(gpu, name, w, h, F::Rgba16Float);
+            gpu.dispatch(enc, "resample", &Binds::new().buf(0, &pb).buf(1, &g.masks).view(3, &src.view).view(8, &t.1), w, h);
+            (t, pb, w, h)
+        };
+        if dehaze {
+            // Airlight from the frame at ~192–384 px.
+            let kp = (long / 192.0).log2().floor().max(0.0);
+            let (t, pb, _, _) = whole(gpu, &mut enc, &mut self.pool, &g, "preDh", pscale / kp.exp2());
+            gpu.dispatch(&mut enc, "dehaze_air", &Binds::new().buf(0, &pb).view(3, &t.1).buf(17, &g.abuf), 256, 1);
+        }
+        if s.effects.glow_amount > 0.0 {
+            // Halation: three gaussian bounces σ√k weighted 4/7, 2/7, 1/7 (spektrafilm),
+            // at the largest half-scale step where σ < 3 px.
+            let sigma_full = glow_sigma(s.effects.glow_size) * long / pscale;
+            let mut gs = pscale * 0.5;
+            while sigma_full * gs >= 3.0 && long * gs / pscale > 16.0 {
+                gs *= 0.5;
+            }
+            let (t, pb, w, h) = whole(gpu, &mut enc, &mut self.pool, &g, "preGlow", gs);
+            let p = gpu.uniform(&PassParams { i: [w as i32, h as i32, 0, 0], ..Default::default() });
+            let src_t = gpu.tex("glowSrc", w, h, F::Rgba16Float);
+            let src_v = src_t.create_view(&Default::default());
+            gpu.dispatch(&mut enc, "glow_weigh", &Binds::new().buf(0, &pb).buf(12, &p).view(3, &t.1).view(8, &src_v), w, h);
+            let tmp = gpu.tex("glowT", w, h, F::Rgba16Float);
+            let tmp_v = tmp.create_view(&Default::default());
+            let acc: Vec<(wgpu::Texture, wgpu::TextureView)> = (0..2)
+                .map(|_| {
+                    let t = gpu.tex("glowA", w, h, F::Rgba16Float);
+                    let v = t.create_view(&Default::default());
+                    (t, v)
+                })
+                .collect();
+            let sigma = sigma_full * gs;
+            for k in 0..3usize {
+                let sg = sigma * ((k + 1) as f32).sqrt();
+                let wk = [4.0, 2.0, 1.0][k] / 7.0;
+                let p = gpu.uniform(&PassParams { a: [sg, wk, 0.0, 0.0], i: [w as i32, h as i32, k as i32, 0], ..Default::default() });
+                gpu.dispatch(&mut enc, "gblur_h", &Binds::new().buf(12, &p).view(3, &src_v).view(8, &tmp_v), w, h);
+                let prev = &acc[(k + 1) % 2];
+                gpu.dispatch(&mut enc, "gblur_v_acc", &Binds::new().buf(12, &p).view(3, &tmp_v).view(4, &prev.1).view(8, &acc[k % 2].1), w, h);
+            }
+            g.glow = Some(acc[0].clone());
+        }
+        gpu.queue.submit([enc.finish()]);
+
+        // Tiles.
+        let (margin, align) = margins(s, pscale, long);
+        let region = |a: u32, b: u32, m: u32, lim: u32| -> (u32, u32) {
+            let x0 = (a.saturating_sub(m) / align) * align;
+            (x0, (b + m).min(lim))
+        };
+        let mut tiles = Vec::new();
+        match ds {
+            None => {
+                for (y0, y1) in split(rect[1], rect[3], tile_size()) {
+                    for (x0, x1) in split(rect[0], rect[2], tile_size()) {
+                        let (rx0, rx1) = region(x0, x1, margin, full.0);
+                        let (ry0, ry1) = region(y0, y1, margin, full.1);
+                        tiles.push(Tile { region: [rx0, ry0, rx1 - rx0, ry1 - ry0], out: [x0, y0, x1 - x0, y1 - y0] });
+                    }
+                }
+            }
+            Some((sx, sy)) => {
+                let m = margin + (3.0 * sx.max(sy)).ceil() as u32 + 2;
+                let tx = ((tile_size() as f32 / sx) as u32).max(16);
+                let ty = ((tile_size() as f32 / sy) as u32).max(16);
+                for (v0, v1) in split(rect[1], rect[3], ty) {
+                    for (u0, u1) in split(rect[0], rect[2], tx) {
+                        let (rx0, rx1) = region((u0 as f32 * sx) as u32, (u1 as f32 * sx).ceil() as u32, m, full.0);
+                        let (ry0, ry1) = region((v0 as f32 * sy) as u32, (v1 as f32 * sy).ceil() as u32, m, full.1);
+                        tiles.push(Tile { region: [rx0, ry0, rx1 - rx0, ry1 - ry0], out: [u0, v0, u1 - u0, v1 - v0] });
+                    }
+                }
+            }
+        }
+        let fmt = match o.target {
+            Target::Display => F::Rgba8Unorm,
+            _ => F::Rgba16Uint,
+        };
+        let texture = gpu.tex("out", rect[2], rect[3], fmt);
+        let view = texture.create_view(&Default::default());
+        Job {
+            texture,
+            view,
+            rect,
+            opts: o.clone(),
+            settings: s.clone(),
+            lens: lens.cloned(),
+            pscale,
+            full,
+            ds,
+            tiles,
+            next: 0,
+            g,
+        }
+    }
+
+    /// Processes and submits the next tile. Returns true when the job is complete.
+    pub fn step(&mut self, gpu: &Gpu, src: &Source, job: &mut Job) -> bool {
+        if job.done() {
+            return true;
+        }
+        let t = job.tiles[job.next];
+        let mut enc = gpu.encoder();
+        let s = &job.settings;
+        let o = &job.opts;
+        let params = build_params(src, s, o, job.lens.as_ref(), job.pscale, t.region, job.full);
+        let pb = gpu.uniform(&params);
+        let cur = self.process(gpu, &mut enc, src, job, &pb, t.region);
+        let g = &job.g;
+        let base = || Binds::new().buf(0, &pb).buf(1, &g.masks).buf(2, &g.hsl).buf(10, &g.tone).buf(11, &g.trc).buf(17, &g.abuf);
+        let display = o.target == Target::Display;
+        let out_off = [(t.out[0] - job.rect[0]) as f32, (t.out[1] - job.rect[1]) as f32, 0.0, 0.0];
+        match job.ds {
+            None => {
+                let p = gpu.uniform(&PassParams {
+                    c: out_off,
+                    i: [t.out[2] as i32, t.out[3] as i32, (t.out[0] - t.region[0]) as i32, (t.out[1] - t.region[1]) as i32],
+                    ..Default::default()
+                });
+                let fb = base().buf(12, &p).view(3, &cur.1);
+                if display {
+                    gpu.dispatch(&mut enc, "finish_display", &fb.view(13, &job.view), t.out[2], t.out[3]);
+                } else {
+                    gpu.dispatch(&mut enc, "finish_export", &fb.view(14, &job.view), t.out[2], t.out[3]);
+                }
+            }
+            Some((sx, sy)) => {
+                let (rw, rh) = (t.region[2], t.region[3]);
+                let lin = self.pool.get(gpu, "lin", rw, rh, F::Rgba16Float);
+                gpu.dispatch(&mut enc, "finish_linear", &base().view(3, &cur.1).view(8, &lin.1), rw, rh);
+                let hx = self.pool.get(gpu, "dsH", t.out[2], rh, F::Rgba16Float);
+                let p = gpu.uniform(&PassParams {
+                    a: [sx, sy, 0.0, 0.0],
+                    b: [t.out[0] as f32, t.out[1] as f32, t.region[0] as f32, t.region[1] as f32],
+                    c: out_off,
+                    i: [t.out[2] as i32, rh as i32, 0, 0],
+                    ..Default::default()
+                });
+                gpu.dispatch(&mut enc, "ds_h", &base().buf(12, &p).view(3, &lin.1).view(8, &hx.1), t.out[2], rh);
+                let p = gpu.uniform(&PassParams {
+                    a: [sx, sy, 0.0, 0.0],
+                    b: [t.out[0] as f32, t.out[1] as f32, t.region[0] as f32, t.region[1] as f32],
+                    c: out_off,
+                    i: [t.out[2] as i32, t.out[3] as i32, 0, 0],
+                    ..Default::default()
+                });
+                let fb = base().buf(12, &p).view(3, &hx.1);
+                if display {
+                    gpu.dispatch(&mut enc, "ds_v_display", &fb.view(13, &job.view), t.out[2], t.out[3]);
+                } else {
+                    gpu.dispatch(&mut enc, "ds_v_export", &fb.view(14, &job.view), t.out[2], t.out[3]);
+                }
+            }
+        }
+        gpu.queue.submit([enc.finish()]);
+        job.next += 1;
+        if job.done() {
+            self.pool.release_unused();
+            return true;
+        }
+        false
+    }
+
+    /// Records stages 1–7 for one region; returns the processed (scene → display-referred,
+    /// pre-finish) region texture.
+    fn process(
+        &mut self,
+        gpu: &Gpu,
+        enc: &mut wgpu::CommandEncoder,
+        src: &Source,
+        job: &Job,
+        pb: &wgpu::Buffer,
+        region: [u32; 4],
+    ) -> (wgpu::Texture, wgpu::TextureView) {
+        let s = &job.settings;
+        let o = &job.opts;
+        let scale = job.pscale;
+        let g = &job.g;
+        let (ww, wh) = (region[2], region[3]);
+        let long = job.full.0.max(job.full.1) as f32;
         let pool = &mut self.pool;
         let a = pool.get(gpu, "A", ww, wh, F::Rgba16Float);
         let b = pool.get(gpu, "B", ww, wh, F::Rgba16Float);
         let pp = |gpu: &Gpu, p: PassParams| gpu.uniform(&p);
         let size_i = [ww as i32, wh as i32, 0, 0];
-        let base = || Binds::new().buf(0, &pb).buf(1, &mb).buf(2, &hb).buf(10, &tb).buf(11, &trc).buf(17, &abuf);
+        let base = || Binds::new().buf(0, pb).buf(1, &g.masks).buf(2, &g.hsl).buf(10, &g.tone).buf(11, &g.trc).buf(17, &g.abuf);
 
         // 1. resample
         gpu.dispatch(enc, "resample", &base().view(3, &src.view).view(8, &a.1), ww, wh);
@@ -760,15 +1137,14 @@ impl Renderer {
         // 2. noise reduction
         let d = &s.detail;
         if d.nr_luma > 0.0 || d.nr_chroma > 0.0 {
-            let koff = (1.0 / o.scale).log2().max(0.0);
+            let koff = (1.0 / scale).log2().max(0.0);
             let s0 = pool.get(gpu, "nrS0", ww, wh, F::Rgba16Float);
             let s1 = pool.get(gpu, "nrS1", ww, wh, F::Rgba16Float);
             let acc0 = pool.get(gpu, "nrA0", ww, wh, F::Rgba16Float);
             let acc1 = pool.get(gpu, "nrA1", ww, wh, F::Rgba16Float);
             let p0 = pp(gpu, PassParams { i: size_i, ..Default::default() });
             gpu.dispatch(enc, "nr_fwd", &base().buf(12, &p0).view(3, &cur.1).view(8, &s0.1), ww, wh);
-            let top = if d.nr_chroma > 0.0 { CHROMA_LEVELS } else { LUMA_LEVELS };
-            let n = ((top - koff).ceil().max(1.0) as usize).min(10);
+            let n = nr_levels(d, scale);
             let (mut sc, mut sn) = (&s0, &s1);
             let (mut ac, mut an) = (&acc0, &acc1);
             let luma_m = d.nr_luma / 100.0 * 2.2;
@@ -796,13 +1172,7 @@ impl Renderer {
                         ..Default::default()
                     },
                 );
-                gpu.dispatch(
-                    enc,
-                    "nr_level",
-                    &base().buf(12, &p).view(3, &sc.1).view(4, &ac.1).view(8, &sn.1).view(9, &an.1),
-                    ww,
-                    wh,
-                );
+                gpu.dispatch(enc, "nr_level", &base().buf(12, &p).view(3, &sc.1).view(4, &ac.1).view(8, &sn.1).view(9, &an.1), ww, wh);
                 std::mem::swap(&mut sc, &mut sn);
                 std::mem::swap(&mut ac, &mut an);
             }
@@ -811,70 +1181,25 @@ impl Renderer {
         }
 
         // 3. guided filters on the scene-linear image (pre-exposure)
-        let long = ww.max(wh) as f32;
-        let any_mask = |f: &dyn Fn(&crate::settings::LocalAdjust) -> f32| s.masks.iter().any(|m| m.enabled && f(&m.adjust) != 0.0);
-        let (kt, tone_c) = run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfTone", long * 0.03, 0.35, 0);
-        let (kc, clar_c) = if s.basic.clarity != 0.0 || any_mask(&|a| a.clarity) {
-            run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfClar", long * 0.01, 0.12, 0)
+        let radii = gf_radii(s, scale, long);
+        let (kt, tone_c) = run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfTone", radii[0], 0.35, 0);
+        let (kc, clar_c) = if radii[1] > 0.0 {
+            run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfClar", radii[1], 0.12, 0)
         } else {
-            (0, (tone_c.0.clone(), tone_c.1.clone()))
+            (0, tone_c.clone())
         };
-        let (kx, tex_c) = if s.basic.texture != 0.0 || any_mask(&|a| a.texture) {
-            run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfTex", (3.0 * o.scale).max(1.0) + long * 0.0006, 0.03, 0)
+        let (kx, tex_c) = if radii[2] > 0.0 {
+            run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfTex", radii[2], 0.03, 0)
         } else {
-            (0, (tone_c.0.clone(), tone_c.1.clone()))
+            (0, tone_c.clone())
         };
-        let (kd, dh_c) = if s.basic.dehaze != 0.0 || any_mask(&|a| a.dehaze) {
-            // Airlight from a reduced image, then the dark channel guided by luminance.
-            let kp = (long / 192.0).log2().floor().max(0.0) as i32;
-            let lw = ww.div_ceil(1 << kp);
-            let lh = wh.div_ceil(1 << kp);
-            let small = pool.get(gpu, "dhSmall", lw, lh, F::Rgba16Float);
-            let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, kp, 0], ..Default::default() });
-            gpu.dispatch(enc, "downscale", &base().buf(12, &p).view(3, &cur.1).view(8, &small.1), lw, lh);
-            gpu.dispatch(enc, "dehaze_air", &base().view(3, &small.1), 256, 1);
-            let r = run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfDh", long * 0.02, 0.01, 1);
-            (r.0, r.1)
+        let (kd, dh_c) = if g.dehaze {
+            run_gf(gpu, enc, pool, &base, &cur.1, ww, wh, "gfDh", radii[3], 0.01, 1)
         } else {
-            (-1, (tone_c.0.clone(), tone_c.1.clone()))
+            (-1, tone_c.clone())
         };
 
-        // Glow / halation source, from scene-linear light (applied in the tone pass).
-        // Point spread as in spektrafilm: three gaussian bounces σ√k weighted 4/7, 2/7, 1/7.
-        let glow = if s.effects.glow_amount > 0.0 {
-            let (mut lw, mut lh) = (ww.div_ceil(2), wh.div_ceil(2));
-            let half = pool.get(gpu, "glow0", lw, lh, F::Rgba16Float);
-            let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
-            gpu.dispatch(enc, "glow_bright", &base().buf(12, &p).view(3, &cur.1).view(8, &half.1), lw, lh);
-            let mut sigma = glow_sigma(s.effects.glow_size) * long * 0.5;
-            let mut lv = half;
-            let mut l = 1;
-            while sigma >= 3.0 && lw > 8 && lh > 8 {
-                lw = lw.div_ceil(2);
-                lh = lh.div_ceil(2);
-                let t = pool.get(gpu, &format!("glowD{l}"), lw, lh, F::Rgba16Float);
-                let p = pp(gpu, PassParams { i: [lw as i32, lh as i32, 0, 0], ..Default::default() });
-                gpu.dispatch(enc, "glow_down", &base().buf(12, &p).view(3, &lv.1).view(8, &t.1), lw, lh);
-                lv = t;
-                sigma *= 0.5;
-                l += 1;
-            }
-            let tmp = pool.get(gpu, "glowT", lw, lh, F::Rgba16Float);
-            let acc = [pool.get(gpu, "glowA0", lw, lh, F::Rgba16Float), pool.get(gpu, "glowA1", lw, lh, F::Rgba16Float)];
-            for k in 0..3usize {
-                let sg = sigma * ((k + 1) as f32).sqrt();
-                let w = [4.0, 2.0, 1.0][k] / 7.0;
-                let p = pp(gpu, PassParams { a: [sg, w, 0.0, 0.0], i: [lw as i32, lh as i32, k as i32, 0], ..Default::default() });
-                gpu.dispatch(enc, "gblur_h", &base().buf(12, &p).view(3, &lv.1).view(8, &tmp.1), lw, lh);
-                let prev = &acc[(k + 1) % 2];
-                gpu.dispatch(enc, "gblur_v_acc", &base().buf(12, &p).view(3, &tmp.1).view(4, &prev.1).view(8, &acc[k % 2].1), lw, lh);
-            }
-            Some(acc[0].clone())
-        } else {
-            None
-        };
-
-        // 4. tone
+        // 4. tone (glow from the prepass)
         let film_view;
         let film_on = o.film.is_some();
         let (fx0, fx1) = o.film.as_ref().map(|f| (f.ev_min, f.ev_max)).unwrap_or((-8.0, 8.0));
@@ -887,20 +1212,14 @@ impl Renderer {
                 ..Default::default()
             },
         );
-        let mut tb_binds = base()
-            .buf(12, &p)
-            .view(3, &cur.1)
-            .view(4, &tone_c.1)
-            .view(5, &clar_c.1)
-            .view(6, &tex_c.1)
-            .view(19, &dh_c.1)
-            .view(8, &other.1);
+        let mut tb_binds =
+            base().buf(12, &p).view(3, &cur.1).view(4, &tone_c.1).view(5, &clar_c.1).view(6, &tex_c.1).view(19, &dh_c.1).view(8, &other.1);
         if let Some(f) = &o.film {
             film_view = f.view(gpu);
             tb_binds = tb_binds.view(16, &film_view);
         }
-        if let Some(g) = &glow {
-            tb_binds = tb_binds.view(20, &g.1);
+        if let Some(gl) = &g.glow {
+            tb_binds = tb_binds.view(20, &gl.1);
         }
         gpu.dispatch(enc, "tone", &tb_binds, ww, wh);
         std::mem::swap(&mut cur, &mut other);
@@ -910,9 +1229,9 @@ impl Renderer {
         std::mem::swap(&mut cur, &mut other);
 
         // 6. sharpening (radius in full-res pixels; skipped when sub-pixel in the preview)
-        let sigma = d.sharpen_radius * o.scale;
+        let sigma = d.sharpen_radius * scale;
         if d.sharpen_amount > 0.0 && sigma >= 0.3 {
-            let amount = d.sharpen_amount / 100.0 * 1.2 * o.scale.min(1.0).sqrt();
+            let amount = d.sharpen_amount / 100.0 * 1.2 * scale.min(1.0).sqrt();
             let p = pp(
                 gpu,
                 PassParams {
@@ -924,19 +1243,17 @@ impl Renderer {
             gpu.dispatch(enc, "sharpen", &base().buf(12, &p).view(3, &cur.1).view(8, &other.1), ww, wh);
             std::mem::swap(&mut cur, &mut other);
         }
+        cur
+    }
+}
 
-        // 8. finish
-        let (fmt, kernel) = match o.target {
-            Target::Display => (F::Rgba8Unorm, "finish_display"),
-            _ => (F::Rgba16Uint, "finish_export"),
-        };
-        let out = gpu.tex("out", ww, wh, fmt);
-        let out_v = out.create_view(&Default::default());
-        let p = pp(gpu, PassParams { i: size_i, ..Default::default() });
-        let mut fb = base().buf(12, &p).view(3, &cur.1);
-        fb = if o.target == Target::Display { fb.view(13, &out_v) } else { fb.view(14, &out_v) };
-        gpu.dispatch(enc, kernel, &fb, ww, wh);
-        self.pool.release_unused();
-        RenderOutput { texture: out, view: out_v, w: ww, h: wh }
+#[cfg(test)]
+mod tests {
+    use super::split;
+
+    #[test]
+    fn split_covers() {
+        assert_eq!(split(10, 5000, 2048), vec![(10, 1677), (1677, 3344), (3344, 5010)]);
+        assert_eq!(split(0, 100, 2048), vec![(0, 100)]);
     }
 }

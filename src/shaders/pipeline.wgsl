@@ -503,7 +503,8 @@ fn tone(@builtin(global_invocation_id) gid: vec3<u32>) {
     // E' = (E + a·Σ w_k G(σ√k) B) / (1 + a), here as E + a/(1+a)·(H − B) so that a
     // threshold (B ≠ E) stays energy conserving and local).
     if (P.glow.x > 0.0) {
-        let H = textureSampleLevel(t_aux5, samp, p / vec2<f32>(work_size()), 0.0).rgb;
+        // The halation field covers the whole frame (computed once per render, at low resolution).
+        let H = textureSampleLevel(t_aux5, samp, (p + P.region.xy) / P.region.zw, 0.0).rgb;
         let B = rgb * glow_weight(rgb);
         let at = P.glow.x * glow_tint();
         rgb = max(rgb + at / (1.0 + at) * (H - B), vec3<f32>(0.0));
@@ -596,6 +597,23 @@ fn color(@builtin(global_invocation_id) gid: vec3<u32>) {
     var lab = pp_to_oklab(max(src.rgb, vec3<f32>(0.0)));
     var alpha = src.a;
 
+    // Vibrance (more on muted colors, less on skin hues) and saturation, in OkLCh chroma.
+    let vib = P.basic3.x;
+    let sat = P.basic3.y;
+    if (vib != 0.0 || sat != 0.0) {
+        let c0 = length(lab.yz);
+        var k = 1.0 + sat;
+        if (vib != 0.0) {
+            let muted = 1.0 - smoothstep(0.0, 0.22, c0);
+            var h = degrees(atan2(lab.z, lab.y));
+            if (h < 0.0) { h += 360.0; }
+            // Skin tones sit around OkLab hue 40-75 deg: protected from positive vibrance.
+            let skin = select(0.0, exp(-0.5 * pow(hue_diff(h, 58.0) / 18.0, 2.0)), vib > 0.0);
+            k *= max(1.0 + vib * (0.25 + 0.75 * muted) * (1.0 - 0.7 * skin), 0.0);
+        }
+        lab = vec3<f32>(lab.x, lab.yz * max(k, 0.0));
+    }
+
     // HSL control points.
     let n = P.counts.y;
     if (n > 0u) {
@@ -687,13 +705,15 @@ fn sharpen(@builtin(global_invocation_id) gid: vec3<u32>) {
     let p1 = max(p0 + PP.a.x * d * m, 0.0);
     var outc = src.rgb;
     if (p0 > 1e-5) { outc *= pow(p1 / p0, 2.2); }
-    textureStore(o_rgba16, px, vec4<f32>(outc, src.a));
+    var a = src.a;
+    if (P.counts.z == 6u) { a = m; }
+    textureStore(o_rgba16, px, vec4<f32>(outc, a));
 }
 
 // ---------------------------------------------------------------------------
-// 7. Glow / halation source: half-res bright pass, optional 2x downsamples, three
+// 7. Glow / halation source: the whole frame resampled at a reduced scale where the
+//    first-bounce sigma is under 3 px, weighted by glow_weight() (glow_weigh), then three
 //    gaussian bounces accumulated (applied in scene-linear light by the tone pass).
-//    glow_bright: t_src (scene-linear work image) -> half res, weighted by glow_weight().
 
 // Glow source: scene-linear light weighted by a soft threshold in EV (none at 0).
 fn glow_weight(c: vec3<f32>) -> f32 {
@@ -707,23 +727,6 @@ fn glow_weight(c: vec3<f32>) -> f32 {
 // Halation color: white at warmth 0, Kodak still-film halation ratios (R 1, G 0.25, B 0) at 1.
 fn glow_tint() -> vec3<f32> {
     return mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.25, 0.0), P.glow.z);
-}
-
-// Half-resolution bright pass (2x2 box).
-@compute @workgroup_size(16, 16)
-fn glow_bright(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let px = vec2<i32>(gid.xy);
-    let sz = pass_size();
-    if (px.x >= sz.x || px.y >= sz.y) { return; }
-    let ws = vec2<i32>(textureDimensions(t_src));
-    var c = vec3<f32>(0.0);
-    for (var j = 0; j < 2; j++) {
-        for (var i = 0; i < 2; i++) {
-            let v = max(textureLoad(t_src, min(px * 2 + vec2<i32>(i, j), ws - 1), 0).rgb, vec3<f32>(0.0));
-            c += v * glow_weight(v);
-        }
-    }
-    textureStore(o_rgba16, px, vec4<f32>(c * 0.25, 1.0));
 }
 
 // Separable gaussian, PP.a.x = sigma (px). Horizontal.
@@ -764,22 +767,6 @@ fn gblur_v_acc(@builtin(global_invocation_id) gid: vec3<u32>) {
     textureStore(o_rgba16, px, vec4<f32>(prev + PP.a.y * acc / wsum, 1.0));
 }
 
-@compute @workgroup_size(16, 16)
-fn glow_down(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let px = vec2<i32>(gid.xy);
-    let sz = pass_size();
-    if (px.x >= sz.x || px.y >= sz.y) { return; }
-    let ts = vec2<f32>(textureDimensions(t_src));
-    let uv = (vec2<f32>(px) + 0.5) / vec2<f32>(sz);
-    let o = 1.0 / ts;
-    var c = textureSampleLevel(t_src, samp, uv, 0.0).rgb * 4.0;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(-o.x, -o.y), 0.0).rgb;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(o.x, -o.y), 0.0).rgb;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(-o.x, o.y), 0.0).rgb;
-    c += textureSampleLevel(t_src, samp, uv + vec2<f32>(o.x, o.y), 0.0).rgb;
-    textureStore(o_rgba16, px, vec4<f32>(c / 8.0, 1.0));
-}
-
 // ---------------------------------------------------------------------------
 // 8. Finish: post-crop vignette, grain, output color space, overlays.
 //    t_src = work
@@ -808,7 +795,6 @@ fn grain_tone(pv: f32) -> f32 {
 
 fn finish_color(px: vec2<i32>) -> vec4<f32> {
     let p = vec2<f32>(px) + 0.5;
-    let ws = vec2<f32>(work_size());
     let src = textureLoad(t_src, px, 0);
     var rgb = max(src.rgb, vec3<f32>(0.0));
 
@@ -816,7 +802,7 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
     let va = P.vignette.x;
     if (va != 0.0) {
         let aspect = P.vignette2.y;
-        var uv = (p / ws) * 2.0 - 1.0;
+        var uv = ((p + P.region.xy) / P.region.zw) * 2.0 - 1.0;
         let round_ = P.vignette.z;
         // roundness: 1 = circle, -1 = follows the frame
         var q = uv * mix(vec2<f32>(1.0), vec2<f32>(aspect, 1.0) / max(aspect, 1.0), clamp(round_, 0.0, 1.0));
@@ -859,15 +845,28 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
     }
 
     // Overlays.
-    if (P.counts.z == 1u) {
+    let ov = P.counts.z;
+    if (ov == 1u) {
         let w = mask_weight(masks[P.counts.w], mask_coord(p));
         rgb = mix(rgb, vec3<f32>(0.9, 0.05, 0.05), 0.55 * w);
-    } else if (P.counts.z == 2u) {
+    } else if (ov == 2u) {
         rgb = mix(vec3<f32>(luma(rgb)) * 0.6, rgb, src.a);
+    } else if (ov == 5u) {
+        rgb = vec3<f32>(luma(rgb));
+    } else if (ov == 6u) {
+        rgb = vec3<f32>(src.a * src.a);
     }
 
     // Output: ProPhoto -> destination linear RGB, gamut fit by desaturation.
     var o = vec3<f32>(dot(P.out_mat0.xyz, rgb), dot(P.out_mat1.xyz, rgb), dot(P.out_mat2.xyz, rgb));
+    // Clipping views (Alt on the tone sliders, as in Camera Raw): black with the clipped
+    // channels lit, or white with the channels crushed to black removed.
+    if (ov == 3u) {
+        return vec4<f32>(select(vec3<f32>(0.0), vec3<f32>(1.0), o >= vec3<f32>(0.998)), 1.0);
+    }
+    if (ov == 4u) {
+        return vec4<f32>(select(vec3<f32>(1.0), vec3<f32>(0.0), o <= vec3<f32>(0.0004)), 1.0);
+    }
     let y = clamp(luma(rgb), 0.0, 1.0);
     let mn = min(o.r, min(o.g, o.b));
     if (mn < 0.0) { o = y + (o - y) * (y / max(y - mn, 1e-6)); }
@@ -887,23 +886,132 @@ fn encode(v: f32) -> f32 {
     return mix(trc_lut[i0], trc_lut[i1], x - floor(x));
 }
 
+// Finish passes. PP.i = (dispatch w, h, offset x, y of its first pixel in the region),
+// PP.c.xy = where that pixel goes in the output texture.
+fn out_px(px: vec2<i32>) -> vec2<i32> { return px + vec2<i32>(PP.c.xy); }
+
+fn dither(px: vec2<i32>) -> f32 { return (hash2(px, 77u) + hash2(px, 91u) - 1.0) / 255.0; }
+
 @compute @workgroup_size(16, 16)
 fn finish_display(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<i32>(gid.xy);
-    if (px.x >= work_size().x || px.y >= work_size().y) { return; }
-    let c = finish_color(px);
-    let dn = (hash2(px, 77u) + hash2(px, 91u) - 1.0) / 255.0;
-    let e = vec3<f32>(encode(c.r), encode(c.g), encode(c.b)) + dn;
-    textureStore(o_rgba8, px, vec4<f32>(e, 1.0));
+    if (px.x >= PP.i.x || px.y >= PP.i.y) { return; }
+    let c = finish_color(px + PP.i.zw);
+    let q = out_px(px);
+    let e = vec3<f32>(encode(c.r), encode(c.g), encode(c.b)) + dither(q);
+    textureStore(o_rgba8, q, vec4<f32>(e, 1.0));
 }
 
 @compute @workgroup_size(16, 16)
 fn finish_export(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<i32>(gid.xy);
-    if (px.x >= work_size().x || px.y >= work_size().y) { return; }
-    let c = finish_color(px);
+    if (px.x >= PP.i.x || px.y >= PP.i.y) { return; }
+    let c = finish_color(px + PP.i.zw);
     let e = vec3<f32>(encode(c.r), encode(c.g), encode(c.b));
-    textureStore(o_rgba16u, px, vec4<u32>(vec3<u32>(round(clamp(e, vec3<f32>(0.0), vec3<f32>(1.0)) * 65535.0)), 65535u));
+    textureStore(o_rgba16u, out_px(px), vec4<u32>(vec3<u32>(round(clamp(e, vec3<f32>(0.0), vec3<f32>(1.0)) * 65535.0)), 65535u));
+}
+
+// Linear output RGB of the whole region, for the downscale passes.
+@compute @workgroup_size(16, 16)
+fn finish_linear(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    if (px.x >= work_size().x || px.y >= work_size().y) { return; }
+    textureStore(o_rgba16, px, finish_color(px));
+}
+
+// ---------------------------------------------------------------------------
+// 9. Downscaling for the view and for resized exports: separable Lanczos-3 in linear
+//    light from a full-resolution render, so detail, sharpening and noise look as they
+//    do in a downscaled export.
+//    PP.a = (source px per output px x, y), PP.b = (first output column/row of this
+//    tile, region origin x/y in the whole frame), PP.i = (dispatch w, h), PP.c.xy =
+//    output offset (ds_v), PP.d.xy = region size along the filtered axis limits.
+
+fn lanczos3(x: f32) -> f32 {
+    let ax = abs(x);
+    if (ax < 1e-5) { return 1.0; }
+    if (ax >= 3.0) { return 0.0; }
+    let pi = 3.14159265;
+    return 3.0 * sin(pi * x) * sin(pi * x / 3.0) / (pi * pi * x * x);
+}
+
+// Horizontal: t_src = linear region, out = (tile output columns) x (region rows).
+@compute @workgroup_size(16, 16)
+fn ds_h(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    if (px.x >= PP.i.x || px.y >= PP.i.y) { return; }
+    let s = PP.a.x;
+    let xl = (PP.b.x + f32(px.x) + 0.5) * s - PP.b.z;   // source center, region-local
+    let n = i32(textureDimensions(t_src).x);
+    let x0 = max(i32(floor(xl - 3.0 * s)), 0);
+    let x1 = min(i32(ceil(xl + 3.0 * s)), n - 1);
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var x = x0; x <= x1; x++) {
+        let w = lanczos3((f32(x) + 0.5 - xl) / s);
+        acc += w * textureLoad(t_src, vec2<i32>(x, px.y), 0).rgb;
+        wsum += w;
+    }
+    textureStore(o_rgba16, px, vec4<f32>(acc / max(wsum, 1e-6), 1.0));
+}
+
+fn ds_v_eval(px: vec2<i32>) -> vec3<f32> {
+    let s = PP.a.y;
+    let yl = (PP.b.y + f32(px.y) + 0.5) * s - PP.b.w;
+    let n = i32(textureDimensions(t_src).y);
+    let y0 = max(i32(floor(yl - 3.0 * s)), 0);
+    let y1 = min(i32(ceil(yl + 3.0 * s)), n - 1);
+    var acc = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var y = y0; y <= y1; y++) {
+        let w = lanczos3((f32(y) + 0.5 - yl) / s);
+        acc += w * textureLoad(t_src, vec2<i32>(px.x, y), 0).rgb;
+        wsum += w;
+    }
+    return clamp(acc / max(wsum, 1e-6), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@compute @workgroup_size(16, 16)
+fn ds_v_display(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    if (px.x >= PP.i.x || px.y >= PP.i.y) { return; }
+    let c = ds_v_eval(px);
+    let q = out_px(px);
+    textureStore(o_rgba8, q, vec4<f32>(vec3<f32>(encode(c.r), encode(c.g), encode(c.b)) + dither(q), 1.0));
+}
+
+@compute @workgroup_size(16, 16)
+fn ds_v_export(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    if (px.x >= PP.i.x || px.y >= PP.i.y) { return; }
+    let c = ds_v_eval(px);
+    let e = vec3<f32>(encode(c.r), encode(c.g), encode(c.b));
+    textureStore(o_rgba16u, out_px(px), vec4<u32>(vec3<u32>(round(e * 65535.0)), 65535u));
+}
+
+// Glow source at the glow resolution: scene-linear light weighted by the threshold.
+@compute @workgroup_size(16, 16)
+fn glow_weigh(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    let sz = pass_size();
+    if (px.x >= sz.x || px.y >= sz.y) { return; }
+    let v = max(textureLoad(t_src, px, 0).rgb, vec3<f32>(0.0));
+    textureStore(o_rgba16, px, vec4<f32>(v * glow_weight(v), 1.0));
+}
+
+// Histogram of the displayed (encoded) image: 4 x 256 bins (R, G, B, luma).
+@compute @workgroup_size(16, 16)
+fn histo(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let px = vec2<i32>(gid.xy);
+    let d = vec2<i32>(textureDimensions(t_src));
+    if (px.x >= d.x || px.y >= d.y) { return; }
+    let c = clamp(textureLoad(t_src, px, 0).rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let b = vec3<u32>(round(c * 255.0));
+    atomicAdd(&hist[b.r], 1u);
+    atomicAdd(&hist[256u + b.g], 1u);
+    atomicAdd(&hist[512u + b.b], 1u);
+    let y = u32(round(clamp(0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b, 0.0, 1.0) * 255.0));
+    atomicAdd(&hist[768u + y], 1u);
 }
 
 // Box-average 2x downscale for the source mip chain.

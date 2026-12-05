@@ -56,8 +56,10 @@ pub struct RawData {
     pub wb_as_shot: [f32; 3],
     /// XYZ -> camera matrices (DNG ColorMatrix convention) with their illuminant temperature.
     pub color_matrices: Vec<(f32, [[f32; 3]; 3])>,
-    /// Clockwise quarter turns needed to display upright.
+    /// Clockwise quarter turns needed to display upright (after `orientation_flip`).
     pub orientation_turns: u8,
+    /// Mirror horizontally first (EXIF orientations 2, 4, 5, 7).
+    pub orientation_flip: bool,
     pub meta: PhotoMeta,
 }
 
@@ -85,12 +87,31 @@ fn illuminant_temperature(i: Illuminant) -> Option<f32> {
     })
 }
 
-fn orientation_turns(o: Orientation) -> u8 {
+/// EXIF orientation as (horizontal mirror first, then clockwise quarter turns).
+/// 2 = mirror; 4 = mirror + 180°; 5 (transpose) = mirror + 270°; 7 (transverse) = mirror + 90°.
+pub fn orientation_parts(exif: u16) -> (bool, u8) {
+    match exif {
+        2 => (true, 0),
+        3 => (false, 2),
+        4 => (true, 2),
+        5 => (true, 3),
+        6 => (false, 1),
+        7 => (true, 1),
+        8 => (false, 3),
+        _ => (false, 0),
+    }
+}
+
+fn orientation_exif(o: Orientation) -> u16 {
     match o {
-        Orientation::Rotate90 | Orientation::Transpose => 1,
-        Orientation::Rotate180 | Orientation::VerticalFlip => 2,
-        Orientation::Rotate270 | Orientation::Transverse => 3,
-        _ => 0,
+        Orientation::HorizontalFlip => 2,
+        Orientation::Rotate180 => 3,
+        Orientation::VerticalFlip => 4,
+        Orientation::Transpose => 5,
+        Orientation::Rotate90 => 6,
+        Orientation::Transverse => 7,
+        Orientation::Rotate270 => 8,
+        _ => 1,
     }
 }
 
@@ -254,7 +275,8 @@ pub fn decode(path: &Path) -> Result<RawData> {
         white,
         wb_as_shot: wb,
         color_matrices,
-        orientation_turns: orientation_turns(img.orientation),
+        orientation_turns: orientation_parts(orientation_exif(img.orientation)).1,
+        orientation_flip: orientation_parts(orientation_exif(img.orientation)).0,
         meta,
     })
 }
@@ -277,11 +299,47 @@ pub fn embedded_preview(path: &Path, max_side: u32) -> Result<image::RgbImage> {
     } else {
         img
     };
-    let img = match orientation {
-        3 => img.rotate180(),
-        6 => img.rotate90(),
-        8 => img.rotate270(),
+    let (flip, turns) = orientation_parts(orientation);
+    let img = if flip { img.fliph() } else { img };
+    let img = match turns {
+        1 => img.rotate90(),
+        2 => img.rotate180(),
+        3 => img.rotate270(),
         _ => img,
     };
     Ok(img.to_rgb8())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::orientation_parts;
+
+    /// Applies (mirror, turns) to a point of a w×h image, as the renderer does.
+    fn apply(o: u16, p: (i32, i32), w: i32, h: i32) -> (i32, i32) {
+        let (flip, turns) = orientation_parts(o);
+        let (mut x, mut y) = p;
+        if flip {
+            x = w - 1 - x;
+        }
+        let (mut cw, mut ch) = (w, h);
+        for _ in 0..turns {
+            (x, y) = (ch - 1 - y, x);
+            (cw, ch) = (ch, cw);
+        }
+        (x, y)
+    }
+
+    #[test]
+    fn exif_orientations() {
+        let (w, h) = (4, 3);
+        // EXIF definitions: where the stored (0,0) pixel ends up when displayed.
+        assert_eq!(apply(1, (0, 0), w, h), (0, 0));
+        assert_eq!(apply(2, (0, 0), w, h), (3, 0));
+        assert_eq!(apply(3, (0, 0), w, h), (3, 2));
+        assert_eq!(apply(4, (0, 0), w, h), (0, 2));
+        assert_eq!(apply(5, (1, 0), w, h), (0, 1)); // transpose
+        assert_eq!(apply(6, (0, 0), w, h), (2, 0));
+        assert_eq!(apply(7, (0, 0), w, h), (2, 3)); // transverse
+        assert_eq!(apply(8, (0, 0), w, h), (0, 3));
+    }
 }

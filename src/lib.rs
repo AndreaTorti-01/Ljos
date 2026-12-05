@@ -1,11 +1,13 @@
 pub mod app;
 pub mod auto;
 pub mod color;
+pub mod display_icc;
 pub mod export;
 pub mod film;
 pub mod geometry;
 pub mod gpu;
 pub mod library;
+pub mod presets;
 pub mod lens;
 pub mod raw;
 pub mod render;

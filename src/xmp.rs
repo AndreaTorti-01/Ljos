@@ -1,9 +1,11 @@
-//! XMP sidecars, Camera Raw style: `<name>.xmp` next to the raw file.
+//! Sidecars: `<name>.xmp2` next to the raw file. The content is XMP, but the file name
+//! is Ljós's own, so it never collides with Adobe's `<name>.xmp` (Lightroom, Bridge and
+//! Camera Raw would otherwise read and rewrite each other's edits).
 //!
-//! Standard `crs:` attributes carry the settings other raw editors understand; the
-//! complete Ljos state is stored as JSON in `ljos:Settings`. When a sidecar already
-//! exists (Lightroom, Bridge, darktable...), everything we do not manage is preserved:
-//! the file is spliced, not regenerated.
+//! `crs:` attributes in Lightroom's names keep the file readable and portable; the
+//! complete Ljós state is stored as JSON in `ljos:Settings`. A legacy or Adobe
+//! `<name>.xmp` is only ever *read* (to import its edits and rating) and never written.
+//! Whatever we do not manage in an existing `.xmp2` is preserved: it is spliced.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,15 @@ pub const NS_CRS: &str = "http://ns.adobe.com/camera-raw-settings/1.0/";
 pub const NS_LJOS: &str = "https://github.com/andreatorti-01/ljos/ns/1.0/";
 pub const NS_XMP: &str = "http://ns.adobe.com/xap/1.0/";
 
+pub const SIDECAR_EXT: &str = "xmp2";
+
+/// Ljós's own sidecar: `<stem>.xmp2`.
 pub fn sidecar_path(raw: &Path) -> PathBuf {
+    raw.with_extension(SIDECAR_EXT)
+}
+
+/// The Adobe / legacy sidecar `<stem>.xmp`: read for import, never written.
+pub fn adobe_sidecar_path(raw: &Path) -> PathBuf {
     raw.with_extension("xmp")
 }
 
@@ -69,6 +79,8 @@ fn crs_fields(s: &Settings) -> Vec<(&'static str, String)> {
         ("Texture", signed(b.texture)),
         ("Clarity2012", signed(b.clarity)),
         ("Dehaze", signed(b.dehaze)),
+        ("Vibrance", signed(b.vibrance)),
+        ("Saturation", signed(b.saturation)),
         ("Sharpness", f(d.sharpen_amount)),
         ("SharpenRadius", signed(d.sharpen_radius)),
         ("SharpenDetail", f(d.sharpen_detail)),
@@ -131,6 +143,8 @@ fn settings_from_crs(a: &BTreeMap<String, String>) -> Settings {
     set!(s.basic.texture, "Texture");
     set!(s.basic.clarity, "Clarity2012");
     set!(s.basic.dehaze, "Dehaze");
+    set!(s.basic.vibrance, "Vibrance");
+    set!(s.basic.saturation, "Saturation");
     set!(s.detail.sharpen_amount, "Sharpness");
     set!(s.detail.sharpen_radius, "SharpenRadius");
     set!(s.detail.sharpen_detail, "SharpenDetail");
@@ -224,12 +238,18 @@ pub struct Sidecar {
 }
 
 pub fn read_sidecar(raw: &Path) -> Result<Sidecar> {
-    let p = sidecar_path(raw);
-    let doc = match std::fs::read_to_string(&p) {
-        Ok(d) => d,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Sidecar::default()),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
-    };
+    let mut doc = None;
+    for p in [sidecar_path(raw), adobe_sidecar_path(raw)] {
+        match std::fs::read_to_string(&p) {
+            Ok(d) => {
+                doc = Some(d);
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
+        }
+    }
+    let Some(doc) = doc else { return Ok(Sidecar::default()) };
     let all = description_attrs(&doc)?;
     Ok(Sidecar { settings: settings_from_attrs(&all)?, rating: all.get("xmp:Rating").and_then(|v| v.trim().parse().ok()) })
 }
@@ -256,11 +276,19 @@ fn description_attrs(doc: &str) -> Result<BTreeMap<String, String>> {
 
 fn settings_from_attrs(all: &BTreeMap<String, String>) -> Result<Option<Settings>> {
     if let Some(js) = all.get("ljos:Settings") {
-        let s: Settings = serde_json::from_str(js).context("ljos:Settings")?;
+        let v: serde_json::Value = serde_json::from_str(js).context("ljos:Settings")?;
+        let has_preset = v.get("preset").is_some();
+        let mut s: Settings = serde_json::from_value(v).context("ljos:Settings")?;
+        if !has_preset {
+            // Written before presets existed: an edit, not a preset.
+            s.preset = crate::settings::Preset::Custom;
+        }
         return Ok(Some(s));
     }
     if all.keys().any(|k| k.starts_with("crs:")) {
-        return Ok(Some(settings_from_crs(all)));
+        let mut s = settings_from_crs(all);
+        s.preset = crate::settings::Preset::Custom;
+        return Ok(Some(s));
     }
     Ok(None)
 }
@@ -308,6 +336,18 @@ fn managed_attrs(s: Option<&Settings>, rating: Option<i32>, indent: &str) -> Res
             FilmProfile::KodakGold200 => "Kodak Gold 200",
         },
     );
+    // The crop, readable at a glance (the JSON above is authoritative): edges of the
+    // unrotated crop rectangle as fractions of the upright image (after the camera's
+    // orientation and the extra quarter turns), and its rotation in degrees.
+    let g = &s.geometry;
+    let has_crop = g.crop_w < 0.9999 || g.crop_h < 0.9999 || g.angle != 0.0;
+    push("ljos:HasCrop", if has_crop { "True" } else { "False" });
+    push("ljos:CropLeft", &format!("{:.6}", g.crop_cx - g.crop_w / 2.0));
+    push("ljos:CropTop", &format!("{:.6}", g.crop_cy - g.crop_h / 2.0));
+    push("ljos:CropRight", &format!("{:.6}", g.crop_cx + g.crop_w / 2.0));
+    push("ljos:CropBottom", &format!("{:.6}", g.crop_cy + g.crop_h / 2.0));
+    push("ljos:CropAngle", &format!("{:.3}", g.angle));
+    push("ljos:QuarterTurns", &g.quarter_turns.to_string());
     push("ljos:Settings", &json);
     Ok(out)
 }
@@ -449,6 +489,10 @@ mod tests {
         s.basic.temperature = 4800.0;
         s.basic.tint = -7.0;
         s.film = FilmProfile::KodakGold200;
+        s.preset = crate::settings::Preset::Custom;
+        s.basic.vibrance = 20.0;
+        s.geometry.crop_cx = 0.4;
+        s.geometry.crop_w = 0.6;
         s.masks.push(Mask {
             name: "sky <&> \"quote\"".into(),
             shape: MaskShape::Linear { x0: 0.1, y0: 0.0, x1: 0.1, y1: 0.4 },
@@ -463,6 +507,7 @@ mod tests {
         let doc = fresh(Some(&s), Some(-1)).unwrap();
         assert!(doc.contains("xmp:Rating=\"-1\""));
         assert!(doc.contains("crs:Exposure2012=\"+0.65\""), "{doc}");
+        assert!(doc.contains("ljos:HasCrop=\"True\"") && doc.contains("ljos:CropLeft=\"0.100000\""), "{doc}");
         assert_eq!(parse(&doc).unwrap().unwrap(), s);
     }
 
