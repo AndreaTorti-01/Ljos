@@ -3,7 +3,7 @@
 //! rotation and masks.
 
 use crate::render::Source;
-use crate::settings::{Detail, FilmProfile, Optics, Preset, Settings, WbMode};
+use crate::settings::{Detail, FilmProfile, LocalAdjust, Optics, Preset, Settings, WbMode};
 
 /// Settings for `p` on this photo, starting from `cur` (whose geometry and masks stay).
 pub fn apply(p: Preset, src: Option<&Source>, cur: &Settings) -> Settings {
@@ -24,6 +24,11 @@ pub fn apply(p: Preset, src: Option<&Source>, cur: &Settings) -> Settings {
             clean(&mut s, src);
             s.film = FilmProfile::KodakGold200;
             crate::film::apply_profile_effects(FilmProfile::None, FilmProfile::KodakGold200, &mut s.effects);
+            // Masks keep only what stays free with the film look (exposure, white balance).
+            for m in &mut s.masks {
+                let a = &m.adjust;
+                m.adjust = LocalAdjust { exposure: a.exposure, temperature: a.temperature, tint: a.tint, ..Default::default() };
+            }
             // Metering only: the film's own curve does the tones.
             if let Some(src) = src {
                 let mut t = s.clone();

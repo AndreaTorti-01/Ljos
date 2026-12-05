@@ -301,6 +301,42 @@ pub fn output_path(raw: &Path, o: &ExportOptions) -> PathBuf {
     p
 }
 
+/// Exports `img` for the raw `raw` under a free name (see `output_path`) and returns
+/// it. The file is written under a temporary name, then linked to the final name, which
+/// fails rather than replacing a file that appeared meanwhile: an existing file is never
+/// overwritten.
+pub fn save_new(raw: &Path, img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<PathBuf> {
+    let data = encode(img, o, output, meta)?;
+    let first = output_path(raw, o);
+    let dir = first.parent().map(Path::to_path_buf).unwrap_or_default();
+    std::fs::create_dir_all(&dir)?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let tmp = dir.join(format!(".ljos-export-{}-{nanos}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
+        f.write_all(&data)?;
+        f.sync_all()?;
+    }
+    let result = (|| {
+        for _ in 0..1000 {
+            let p = output_path(raw, o);
+            match std::fs::hard_link(&tmp, &p) {
+                Ok(()) => return Ok(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                // File systems without hard links (FAT, exFAT): check, then rename.
+                Err(_) if !p.exists() => {
+                    std::fs::rename(&tmp, &p).with_context(|| format!("rename to {}", p.display()))?;
+                    return Ok(p);
+                }
+                Err(_) => continue,
+            }
+        }
+        anyhow::bail!("no free file name for {}", first.display())
+    })();
+    let _ = std::fs::remove_file(&tmp);
+    result
+}
+
 /// Writes an image in the chosen format with ICC profile and metadata.
 pub fn save(path: &Path, img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<()> {
     write_atomic(path, &encode(img, o, output, meta)?)
@@ -379,4 +415,28 @@ pub fn estimate_size(
     renderer.pool.clear();
     let meta_bytes = output.icc.len() as u64 + 2048;
     Ok(bytes * (w as u64 * h as u64) / px.max(1) + empty + meta_bytes)
+}
+
+#[cfg(test)]
+mod save_tests {
+    use super::*;
+
+    #[test]
+    fn exports_never_overwrite() {
+        let dir = std::env::temp_dir().join(format!("ljos-export-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw = dir.join("A.NEF");
+        std::fs::write(dir.join("A.jpg"), b"mine").unwrap();
+        let img = Image16 { w: 16, h: 16, px: vec![30000; 16 * 16 * 3] };
+        let o = ExportOptions::default();
+        let out = OutputTransform::standard(OutputSpace::Srgb);
+        let a = save_new(&raw, &img, &o, &out, &PhotoMeta::default()).unwrap();
+        let b = save_new(&raw, &img, &o, &out, &PhotoMeta::default()).unwrap();
+        assert_eq!(std::fs::read(dir.join("A.jpg")).unwrap(), b"mine");
+        assert_eq!((a.file_name().unwrap(), b.file_name().unwrap()), (std::ffi::OsStr::new("A-1.jpg"), std::ffi::OsStr::new("A-2.jpg")));
+        // No temporary files left behind.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

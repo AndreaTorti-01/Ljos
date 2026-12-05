@@ -80,6 +80,13 @@ Requested by the owner (several were session-1 proposals):
   GNOME/KDE there if `colormgr` is installed. Only matrix/TRC profiles are used (LUT
   profiles fall back to sRGB, with a message).
 - **Alt on Windows** may also activate the window menu loop; not verified on Windows.
+- **GPU error counter is global.** An export compares `Gpu::errors` before and after, so
+  an error in the preview or the size estimate during an export fails that export (and
+  `read_buffer` waits for all queued GPU work, so the histogram can stall during an
+  export). Per-submission tracking would fix both.
+- **Wheel step under xdotool** was two steps per click in the headless tests (likely a
+  doubled X11 event); a real wheel should give one. Unverified on real hardware.
+- **Filmstrip thumbnails** are the camera's embedded previews: edits and crops don't show.
 - **Thumbnails are never evicted**, about 270 KB each. Thumbnail workers decode the full
   embedded JPEG; they could use the small EXIF thumbnail first.
 - **Un-rejecting sets the rating to 0.** Earlier stars are lost, which matches Lightroom's
@@ -118,6 +125,11 @@ Requested by the owner (several were session-1 proposals):
   - Gold 200 also sets auto exposure (metering only; the film curve does the tones).
   - Presets and paste keep the crop and rotation; presets also keep masks.
   - Grain stays at the film's 42 when re-applying Gold 200; double-click resets to it.
+  - Gold 200 zeroes the mask adjustments it locks (keeps mask exposure and WB).
+  - Paste keeps the target's lens choice. The first `.xmp2` of a photo with an Adobe
+    `.xmp` starts from its edits and rating (the `.xmp` itself is never written).
+  - Auto white balance: near-neutral pixel average, tint within ±15 of the camera's
+    (plain grey world turned foliage scenes magenta).
 
 ## History
 

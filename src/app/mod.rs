@@ -151,6 +151,8 @@ pub struct LjosApp {
     pub alt_view: Option<(u32, u32)>,
     /// A preset was applied this frame (the look changed but is not "Custom").
     pub preset_applied: bool,
+    /// Counts jumps of `settings` that are not edits (photo switch, undo, redo, paste).
+    jumps: u64,
     status: String,
     status_time: Instant,
     export: export_ui::ExportUi,
@@ -236,6 +238,7 @@ impl LjosApp {
             show_mask_overlay: false,
             alt_view: None,
             preset_applied: false,
+            jumps: 0,
             status,
             status_time: Instant::now(),
             export: export_ui::ExportUi::new(gpu),
@@ -259,6 +262,7 @@ impl LjosApp {
             return;
         }
         self.save_now();
+        self.commit_history(true);
         self.photos = paths.into_iter().map(library::photo_for).collect();
         self.thumbs.request(self.photos.iter().map(|p| p.path.clone()));
         self.cache.clear();
@@ -291,6 +295,7 @@ impl LjosApp {
         self.save_now();
         self.commit_history(true);
         self.current = Some(i);
+        self.jumps += 1;
         self.scroll_to_current = true;
         let path = self.photos[i].path.clone();
         // A sidecar we cannot read (corrupt, or from a newer version) is never overwritten.
@@ -436,6 +441,7 @@ impl LjosApp {
     }
 
     fn after_history_jump(&mut self) {
+        self.jumps += 1;
         self.last_edit = Instant::now();
         self.angle_base = None;
         if self.selected_mask.is_some_and(|i| i >= self.settings.masks.len()) {
@@ -466,6 +472,8 @@ impl LjosApp {
             .and_then(|j| serde_json::from_str::<Settings>(j).ok());
         let Some(mut s) = from_text.or_else(|| self.clipboard.clone()) else { return };
         s.geometry = self.settings.geometry.clone();
+        // The lens choice describes the photo, not the look.
+        s.optics.lens_override = self.settings.optics.lens_override.clone();
         if s != self.settings {
             self.commit_history(true);
             self.settings = s;
@@ -492,6 +500,7 @@ impl LjosApp {
 
     pub fn move_rejected(&mut self) {
         self.save_now();
+        self.commit_history(true);
         let cur_path = self.current_path();
         let mut moved = 0;
         let mut errors = Vec::new();
@@ -810,6 +819,7 @@ impl eframe::App for LjosApp {
         }
         self.handle_keys(&ctx);
         let before = self.settings.clone();
+        let jumps = self.jumps;
         self.preset_applied = false;
 
         egui::Panel::top("top").exact_size(40.0).show(ui, |ui| self.top_bar(ui));
@@ -854,7 +864,8 @@ impl eframe::App for LjosApp {
             self.export.start(paths, &self.prefs.export, film, &ctx);
         }
 
-        if self.settings != before {
+        // A photo switch, undo, redo or paste replaced the settings: not an edit.
+        if self.settings != before && self.jumps == jumps {
             self.last_edit = Instant::now();
             // Leaving a preset by hand makes the look "Custom" (Kodak locks its look).
             if !self.preset_applied

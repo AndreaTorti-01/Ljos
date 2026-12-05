@@ -159,10 +159,9 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
     let (t0, ti0) = (t0.round(), ti0.round());
     let (mut t, mut tint) = (t0, ti0);
     // Double-clicking a label goes back to the as-shot white balance.
-    const RESET: f32 = -1.0e6;
-    let r1 = Slider::new("Temperature", &mut t, 2000.0..=50000.0, RESET).logarithmic().suffix(" K").show(ui);
-    let r2 = Slider::new("Tint", &mut tint, -150.0..=150.0, RESET).show(ui);
-    if t == RESET || tint == RESET {
+    let r1 = Slider::new("Temperature", &mut t, 2000.0..=50000.0, t0).logarithmic().suffix(" K").show(ui);
+    let r2 = Slider::new("Tint", &mut tint, -150.0..=150.0, ti0).show(ui);
+    if r1.reset || r2.reset {
         app.settings.basic.wb_mode = WbMode::AsShot;
     } else if (r1.resp.changed() || r2.resp.changed()) && ((t - t0).abs() >= 1.0 || (tint - ti0).abs() >= 1.0) {
         // Sliders may re-round the value on their own; only real moves switch to Custom.

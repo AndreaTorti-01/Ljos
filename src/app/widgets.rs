@@ -71,6 +71,8 @@ pub struct Slider<'a> {
 
 pub struct SliderOut {
     pub resp: egui::Response,
+    /// The label was double-clicked (the value went back to its default).
+    pub reset: bool,
     /// The row is hovered or dragged (for Alt views).
     pub hot: bool,
 }
@@ -125,7 +127,8 @@ impl<'a> Slider<'a> {
                     })
                     .inner;
                 let mut changed = false;
-                if lab.double_clicked() {
+                let reset = lab.double_clicked();
+                if reset {
                     *v = default;
                     changed = true;
                 }
@@ -181,12 +184,12 @@ impl<'a> Slider<'a> {
                 if changed {
                     resp.mark_changed();
                 }
-                (resp, hot)
+                (resp, hot, reset)
             })
             .inner
         });
-        let (resp, hot) = r.inner;
-        SliderOut { resp, hot: hot && !locked }
+        let (resp, hot, reset) = r.inner;
+        SliderOut { resp, hot: hot && !locked, reset }
     }
 }
 

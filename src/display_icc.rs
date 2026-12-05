@@ -17,7 +17,12 @@ pub struct Detected {
 }
 
 pub fn detect() -> Option<Detected> {
-    let d = os::detect();
+    // On a thread with a time limit: colord over D-Bus can hang when it isn't running.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(os::detect());
+    });
+    let d = rx.recv_timeout(std::time::Duration::from_secs(2)).ok().flatten();
     match &d {
         Some(d) => log::info!("display profile: {} ({} bytes)", d.source, d.icc.len()),
         None => log::info!("display profile: none detected, assuming sRGB"),

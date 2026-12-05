@@ -304,11 +304,15 @@ impl LjosApp {
     fn update_histogram(&mut self, detail: bool) {
         let l = if detail { &self.view.detail } else { &self.view.base };
         let Some(l) = l else { return };
-        if !l.whole() || self.view.hist_key.as_ref() == Some(&l.key) && l.quality == Quality::Fast {
+        // Overlays (Alt views, masks) and the uncropped crop-tool frame are not the photo.
+        if !l.whole() || l.key.overlay != (0, 0) || self.tool == Tool::Crop || self.view.hist_key.as_ref() == Some(&l.key) && l.quality == Quality::Fast {
             return;
         }
-        let h = render::histogram(&self.gpu, &l.view, l.rect[2], l.rect[3]);
-        self.view.hist = Some(Box::new(h));
+        let (gpu, view, w, h) = (&self.gpu, &l.view, l.rect[2], l.rect[3]);
+        match crate::catch(|| Ok(render::histogram(gpu, view, w, h))) {
+            Ok(h) => self.view.hist = Some(Box::new(h)),
+            Err(e) => log::warn!("histogram: {e:#}"),
+        }
         self.view.hist_key = Some(l.key.clone());
     }
 
@@ -331,7 +335,12 @@ impl LjosApp {
             // A margin so that small pans need no new render.
             px_rect(u, zw, zh, 0.12 * canvas.width().max(canvas.height()) * ppp)
         };
-        let interacting = ctx.input(|i| i.pointer.any_down()) || self.last_edit.elapsed() < Duration::from_millis(250);
+        let since_edit = self.last_edit.elapsed();
+        let interacting = ctx.input(|i| i.pointer.any_down()) || since_edit < Duration::from_millis(250);
+        if since_edit < Duration::from_millis(250) {
+            // Come back when the edit has settled, to start the full-quality render.
+            ctx.request_repaint_after(Duration::from_millis(260) - since_edit);
+        }
         let moving = self.view.moved.elapsed() < Duration::from_millis(140);
         let full_now = ps >= 0.999;
 
@@ -444,6 +453,9 @@ impl LjosApp {
         }
         let margin = if self.tool == Tool::Crop { 28.0 } else { 0.0 };
         let canvas = avail.shrink(margin);
+        if canvas.width() < 16.0 || canvas.height() < 16.0 {
+            return;
+        }
         let Some(src) = self.source() else {
             // Loading: the thumbnail stands in.
             if let Some(t) = self.current_photo().and_then(|p| p.thumb.clone()) {

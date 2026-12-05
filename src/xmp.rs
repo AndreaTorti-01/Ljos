@@ -238,20 +238,31 @@ pub struct Sidecar {
 }
 
 pub fn read_sidecar(raw: &Path) -> Result<Sidecar> {
-    let mut doc = None;
-    for p in [sidecar_path(raw), adobe_sidecar_path(raw)] {
-        match std::fs::read_to_string(&p) {
-            Ok(d) => {
-                doc = Some(d);
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
-        }
+    let own = read_file(&sidecar_path(raw))?;
+    if own.as_ref().is_some_and(|o| o.settings.is_some()) {
+        return Ok(own.unwrap());
     }
-    let Some(doc) = doc else { return Ok(Sidecar::default()) };
-    let all = description_attrs(&doc)?;
-    Ok(Sidecar { settings: settings_from_attrs(&all)?, rating: all.get("xmp:Rating").and_then(|v| v.trim().parse().ok()) })
+    // No Ljós settings yet: import Adobe's sidecar (only ever read, so a broken one is
+    // just ignored), keeping the rating of our own if there is one.
+    let adobe = match read_file(&adobe_sidecar_path(raw)) {
+        Ok(a) => a.unwrap_or_default(),
+        Err(e) => {
+            log::warn!("{e:#}");
+            Sidecar::default()
+        }
+    };
+    let rating = own.as_ref().and_then(|o| o.rating).or(adobe.rating);
+    Ok(Sidecar { settings: adobe.settings, rating })
+}
+
+fn read_file(p: &Path) -> Result<Option<Sidecar>> {
+    let doc = match std::fs::read_to_string(p) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
+    };
+    let all = description_attrs(&doc).with_context(|| format!("reading {}", p.display()))?;
+    Ok(Some(Sidecar { settings: settings_from_attrs(&all)?, rating: all.get("xmp:Rating").and_then(|v| v.trim().parse().ok()) }))
 }
 
 pub fn parse(doc: &str) -> Result<Option<Settings>> {
@@ -471,7 +482,12 @@ fn write_impl(raw: &Path, s: Option<&Settings>, rating: Option<i32>) -> Result<(
             let old = String::from_utf8(bytes).with_context(|| format!("{} is not UTF-8; leaving it untouched", p.display()))?;
             merge(&old, s, rating).with_context(|| format!("updating {}", p.display()))?
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => fresh(s, rating)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A new .xmp2 starts from what Adobe's sidecar holds (edits and rating), so
+            // a rating change does not hide the imported edits, nor an edit the rating.
+            let adobe = read_file(&adobe_sidecar_path(raw)).ok().flatten().unwrap_or_default();
+            fresh(s.or(adobe.settings.as_ref()), rating.or(adobe.rating))?
+        }
         Err(e) => return Err(e).with_context(|| format!("reading {}", p.display())),
     };
     crate::export::write_atomic(&p, doc.as_bytes())
@@ -561,5 +577,37 @@ mod tests {
         assert!(!r.contains("ljos:"));
         // Something we don't understand is left alone.
         assert!(merge("<foo/>", Some(&s), None).is_err());
+    }
+
+    /// An Adobe sidecar's edits and rating survive the first Ljós write of either.
+    #[test]
+    fn adobe_sidecar_seeds_xmp2() {
+        let dir = std::env::temp_dir().join(format!("ljos-xmp-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lr = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:xmp="http://ns.adobe.com/xap/1.0/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/" xmp:Rating="-1" crs:Exposure2012="+1.20"/>
+ </rdf:RDF></x:xmpmeta>"#;
+        for (name, rating_only) in [("A", true), ("B", false)] {
+            let raw = dir.join(format!("{name}.NEF"));
+            std::fs::write(adobe_sidecar_path(&raw), lr).unwrap();
+            if rating_only {
+                write_rating(&raw, 0).unwrap();
+                let sc = read_sidecar(&raw).unwrap();
+                assert_eq!(sc.rating, Some(0));
+                assert!((sc.settings.unwrap().basic.exposure - 1.2).abs() < 1e-6);
+            } else {
+                let mut s = read(&raw).unwrap().unwrap();
+                s.basic.contrast = 5.0;
+                write(&raw, &s, None).unwrap();
+                let sc = read_sidecar(&raw).unwrap();
+                assert_eq!(sc.rating, Some(-1), "rejection kept");
+                assert_eq!(sc.settings.unwrap().basic.contrast, 5.0);
+            }
+            // Adobe's file is never touched.
+            assert_eq!(std::fs::read_to_string(adobe_sidecar_path(&raw)).unwrap(), lr);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

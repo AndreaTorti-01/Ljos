@@ -17,7 +17,8 @@ the GUI runs on Xvfb.
 - presets keep geometry and reset the look; EXIF orientations (mirrored ones too)
 - tile splitting covers the rectangle
 - Gold 200 LUT sanity
-- reject moves (both sidecars)
+- reject moves (both sidecars); an Adobe `.xmp` seeds the first `.xmp2`
+- exports never overwrite (free name, no-clobber link)
 
 Nothing exercises the GPU pipeline yet. Use CLI renders for that.
 

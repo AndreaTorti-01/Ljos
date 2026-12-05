@@ -120,7 +120,11 @@ impl ExportUi {
 
     pub fn window(&mut self, ctx: &egui::Context, prefs: &mut Prefs, cur: Current<'_>) {
         if !self.open {
-            self.est.rx = None;
+            // A running estimate is abandoned: forget what it was for.
+            if self.est.rx.take().is_some() {
+                self.est.key = None;
+                self.est.value = None;
+            }
             return;
         }
         let mut open = self.open;
@@ -328,9 +332,6 @@ fn export_one(gpu: &Gpu, r: &mut Renderer, path: &Path, o: &ExportOptions, outpu
     let lens = LensCorrection::for_photo(&src.meta, &s.optics.lens_override);
     let film = (s.film != FilmProfile::None).then_some(film);
     let img = export::render_image(gpu, r, &src, &s, output.clone(), film, lens.as_ref(), o.long_edge)?;
-    let out = export::output_path(path, o);
-    if let Some(d) = out.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    export::save(&out, &img, o, output, &src.meta)
+    export::save_new(path, &img, o, output, &src.meta)?;
+    Ok(())
 }
