@@ -173,3 +173,29 @@ The owner asked for these (several were first-session proposals):
 - **Export and move rejected:** one action in the export window moves the rejected
   photos into the Rejected folder and exports all the others, stated in as few words as
   possible.
+
+## Added in the ninth session
+
+- **Auto exposure:** a percentile estimate with highlight protection: statistics of the
+  whole frame, and a few small highlights never set the exposure.
+- **Export window:** covers about 95 % of the window. The controls are on the right.
+  On the left is a preview of the exported file, rendered and encoded with the chosen
+  options, and zoomable to judge the quality. A filmstrip picks the photo the preview
+  shows, one rendered at a time, at the bottom or the side like the main filmstrip,
+  with a copy of its switch button in a corner.
+- **JPEG options:**
+  - quality 1–100, default 90, on a slider with finer control;
+  - chroma subsampling as "Optimized color" (4:2:0, the default) or "Full color"
+    (4:4:4);
+  - baseline (the default) or progressive;
+  - the jpegli encoder, if a comparison with mozjpeg shows it is worth it (it
+    didn't: see docs/status.md, session 9 choices);
+  - no ProPhoto RGB for JPEG;
+  - an ICC v4 profile;
+  - a sensible resolution tag;
+  - no output sharpening, arithmetic coding or HDR.
+- **Size:** two boxes, long and short edge in pixels, linked by the photo's shape and
+  never above the full size.
+- **File naming:** simple, effective, minimal, with no clutter.
+- **Metadata:** every EXIF field of the raw, GPS included, goes into the export.
+- **Filmstrip:** it keeps still while it is resized.

@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use ljos::{color, export, gpu::Gpu, lens::LensCorrection, raw, render, settings::Settings};
 
 fn usage() -> ! {
-    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--preset reset|auto|gold200] [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
+    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--progressive] [--full-color]\n         [--preset reset|auto|gold200] [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
     std::process::exit(2)
 }
 
@@ -27,10 +27,17 @@ fn cli_render(args: &[String]) -> Result<()> {
     let mut preset = None;
     let mut i = 2;
     while i < args.len() {
-        if args[i] == "--estimate" {
-            estimate = true;
-            i += 1;
-            continue;
+        match args[i].as_str() {
+            "--estimate" | "--progressive" | "--full-color" => {
+                match args[i].as_str() {
+                    "--estimate" => estimate = true,
+                    "--progressive" => o.progressive = true,
+                    _ => o.full_chroma = true,
+                }
+                i += 1;
+                continue;
+            }
+            _ => {}
         }
         let v = args.get(i + 1).context("missing value")?;
         match args[i].as_str() {
@@ -95,7 +102,7 @@ fn cli_render(args: &[String]) -> Result<()> {
             let extra: Vec<String> = parts.map(String::from).collect();
             let vs = apply_sets(&s, &extra)?;
             let vl = LensCorrection::for_photo(&src.meta, &vs.optics.lens_override);
-            let img = export::render_image(&gpu, &mut r, &src, &vs, output.clone(), film_for(&vs), vl.as_ref(), o.long_edge)?;
+            let img = export::render_image(&gpu, &mut r, &src, &vs, output.clone(), film_for(&vs), vl.as_ref(), o.long_edge, None)?;
             export::save(&dir.join(name), &img, &o, &output, &src.meta)?;
             eprintln!("{name}: {}x{}", img.w, img.h);
         }
@@ -105,7 +112,7 @@ fn cli_render(args: &[String]) -> Result<()> {
         let e = export::estimate_size(&gpu, &mut r, &src, &s, &o, output.clone(), film_for(&s), lens.as_ref())?;
         eprintln!("estimated size: {e} bytes");
     }
-    let img = export::render_image(&gpu, &mut r, &src, &s, output.clone(), film_for(&s), lens.as_ref(), o.long_edge)?;
+    let img = export::render_image(&gpu, &mut r, &src, &s, output.clone(), film_for(&s), lens.as_ref(), o.long_edge, None)?;
     let t3 = t0.elapsed();
     export::save(&out, &img, &o, &output, &src.meta)?;
     if estimate {

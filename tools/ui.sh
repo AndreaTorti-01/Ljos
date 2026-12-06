@@ -17,7 +17,10 @@
 #   tools/ui.sh drag <slider label> <counts>   relative slider drag, one count per step
 #   tools/ui.sh type <slider label> <value>    types a value into the slider's box
 #   tools/ui.sh key <keysym>           e.g. Right, Left, x, z, c, Escape, ctrl+z
-#   tools/ui.sh scroll <n>|top|bottom  wheel over the panel (n > 0 down, n < 0 up)
+#   tools/ui.sh dblclick <name>|<x> <y> double click
+#   tools/ui.sh pan <name> <dx> <dy>    press at the mark's center, move by dx dy px, release
+#   tools/ui.sh scroll <n>|top|bottom [name]   wheel over the panel, or over a mark
+#                                     (n > 0 down, n < 0 up)
 #   tools/ui.sh find <name>            scrolls the panel until <name> is fully visible
 #   tools/ui.sh hover <name>|<x> <y>   moves the pointer there (tooltips)
 #   tools/ui.sh edge filmstrip <d>     drags the filmstrip's inner edge by d px (d > 0 grows it)
@@ -50,6 +53,9 @@ fi
 DIR="/tmp/ljos-ui-$D"
 MAP="$DIR/map.tsv"
 export DISPLAY=":$D"
+# WSLg sets a Wayland display that winit would prefer: the window would open on the
+# real screen instead of Xvfb.
+unset WAYLAND_DISPLAY
 STEP="${UI_STEP:-0.6}"   # seconds per frame-ish pause (frames take 0.1–0.5 s on lavapipe)
 
 die() { echo "ui.sh: $*" >&2; exit 1; }
@@ -100,7 +106,8 @@ start)
     mkdir -p "$DIR/config/ljos"
     pkill -f "ljos-ui-$D/ljos" 2>/dev/null; sleep 0.3
     if ! pgrep -f "Xvfb :$D " >/dev/null; then
-        Xvfb ":$D" -screen 0 1600x1000x24 >/dev/null 2>&1 &
+        # setsid: under `wsl -- bash -c` the processes of the call die with it otherwise.
+        setsid Xvfb ":$D" -screen 0 1600x1000x24 </dev/null >/dev/null 2>&1 &
         for _ in $(seq 1 40); do xdpyinfo -display ":$D" >/dev/null 2>&1 && break; sleep 0.25; done
     fi
     xdpyinfo -display ":$D" >/dev/null 2>&1 || die "Xvfb :$D didn't start (a stale /tmp/.X$D-lock?)"
@@ -109,8 +116,8 @@ start)
     # A copy of the binary, so a rebuild during the session doesn't change it.
     cp "$here/target/release/ljos" "$DIR/ljos"
     rm -f "$MAP"
-    env XDG_CONFIG_HOME="$DIR/config" LJOS_UI_DUMP="$MAP" LJOS_POINTER_DRAG=1 RUST_LOG=${UI_LOG:-warn} \
-        LJOS_FAST_PREVIEW=$fast ${scale:+WINIT_X11_SCALE_FACTOR=$scale} "$DIR/ljos" "$@" > "$DIR/log.txt" 2>&1 &
+    setsid env XDG_CONFIG_HOME="$DIR/config" LJOS_UI_DUMP="$MAP" LJOS_POINTER_DRAG=1 RUST_LOG=${UI_LOG:-warn} \
+        LJOS_FAST_PREVIEW=$fast ${scale:+WINIT_X11_SCALE_FACTOR=$scale} "$DIR/ljos" "$@" </dev/null > "$DIR/log.txt" 2>&1 &
     for _ in $(seq 1 60); do [ -n "$(win)" ] && break; sleep 0.5; done
     [ -n "$(win)" ] || { tail -5 "$DIR/log.txt" >&2; die "no window; see $DIR/log.txt"; }
     focus
@@ -125,6 +132,8 @@ start)
 map) [ -f "$MAP" ] || die "no map"; idle; sleep 0.3; if [ $# -ge 2 ]; then grep -iE -- "$2" "$MAP"; else cat "$MAP"; fi ;;
 value)
     [ -f "$MAP" ] || die "no map"
+    # A frame after idle: the map of the frame that drew the last action.
+    idle; sleep 0.3
     awk -F'\t' -v n="$2" -v m="value:$2" '$1==n {print $6; f=1; exit} $1==m && !g {v=$6; g=1} END {if (!f && g) print v}' "$MAP"
     ;;
 click | rclick)
@@ -146,9 +155,19 @@ type)
     idle; focus; xdotool mousemove $xy; pause 0.3; xdotool click 1; pause
     xdotool key ctrl+a; xdotool type --delay 50 "$3"; xdotool key Return; pause; idle
     ;;
+dblclick)
+    if [ $# -ge 3 ]; then xy="$2 $3"; else xy=$(need "$2") || exit 1; fi
+    idle; focus; xdotool mousemove $xy; pause 0.3; xdotool click --repeat 2 --delay 80 1; pause; idle
+    ;;
+pan)
+    xy=$(need "$2") || exit 1; set -- "$2" "$3" "$4" $xy
+    idle; focus; xdotool mousemove "$4" "$5"; pause 0.3; xdotool mousedown 1; pause 0.4
+    for i in 1 2 3 4 5; do xdotool mousemove $(($4 + $2 * i / 5)) $(($5 + $3 * i / 5)); sleep 0.15; done
+    pause 0.4; xdotool mouseup 1; pause; idle
+    ;;
 key) idle; focus; xdotool key "$2"; pause; idle ;;
 scroll)
-    xy=$(need panel) || exit 1
+    xy=$(need "${3:-panel}") || exit 1
     n=$2; case $n in top) n=-80 ;; bottom) n=80 ;; esac
     b=5; [ "$n" -lt 0 ] && { b=4; n=$((-n)); }
     idle; focus; xdotool mousemove $xy
@@ -206,5 +225,5 @@ stop)
     for _ in $(seq 1 40); do pgrep -f "Xvfb :$D " >/dev/null || break; sleep 0.25; done
     true
     ;;
-*) sed -n '2,30p' "$0"; exit 2 ;;
+*) sed -n '2,39p' "$0"; exit 2 ;;
 esac

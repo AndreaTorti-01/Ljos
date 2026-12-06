@@ -484,3 +484,39 @@ mod print_consts {
         println!("PP->sRGB {:?}\nsRGB->PP {:?}\nluma {:?}", m, i, super::prophoto_luma());
     }
 }
+
+/// Converts encoded 8-bit RGB pixels (RGBA, alpha untouched) from one output space to
+/// another, through linear light: for showing an exported file on the monitor.
+pub fn convert_rgba8(px: &mut [u8], from: &OutputTransform, to: &OutputTransform) {
+    if from.matrix == to.matrix && from.trc_lut == to.trc_lut {
+        return;
+    }
+    // Decoding table of `from`: the inverse of its linear -> encoded LUT.
+    let n = from.trc_lut.len();
+    let decode: Vec<f32> = (0..256)
+        .map(|c| {
+            let y = c as f32 / 255.0;
+            let i = from.trc_lut.partition_point(|&v| v < y).min(n - 1);
+            if i == 0 {
+                return 0.0;
+            }
+            let (a, b) = (from.trc_lut[i - 1], from.trc_lut[i]);
+            let t = if b > a { (y - a) / (b - a) } else { 0.0 };
+            ((i - 1) as f32 + t) / (n - 1) as f32
+        })
+        .collect();
+    let m = mul(&to.matrix, &inverse(&from.matrix));
+    let m: [[f32; 3]; 3] = m.map(|r| r.map(|v| v as f32));
+    let enc = &to.trc_lut;
+    let k = (enc.len() - 1) as f32;
+    use rayon::prelude::*;
+    px.par_chunks_mut(4 * 4096).for_each(|chunk| {
+        for p in chunk.chunks_exact_mut(4) {
+            let l = [decode[p[0] as usize], decode[p[1] as usize], decode[p[2] as usize]];
+            for c in 0..3 {
+                let v = (m[c][0] * l[0] + m[c][1] * l[1] + m[c][2] * l[2]).clamp(0.0, 1.0);
+                p[c] = (enc[(v * k).round() as usize] * 255.0).round() as u8;
+            }
+        }
+    });
+}

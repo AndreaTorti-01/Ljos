@@ -7,6 +7,7 @@ pub mod export;
 pub mod film;
 pub mod geometry;
 pub mod gpu;
+pub mod jpeg;
 pub mod library;
 pub mod presets;
 pub mod lens;

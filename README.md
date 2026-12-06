@@ -44,7 +44,7 @@ Edits go to `<photo>.xmp2`, with Lightroom `crs:` fields and the full settings a
 
 ### Export
 
-JPEG through mozjpeg, 16-bit TIFF and PNG, in sRGB, Display P3, Adobe RGB or ProPhoto, with EXIF and an ICC profile. The export dialog estimates the JPEG size before saving.
+JPEG through mozjpeg, 16-bit TIFF and PNG, in sRGB, Display P3 or Adobe RGB, and ProPhoto for TIFF and PNG. Every EXIF field of the raw goes along, GPS included, with an ICC profile. The export window shows the file as it will be saved, zoomable to 100 %, with its exact size; its filmstrip picks the photo. File names take `{name}`, `{date}`, `{time}` and `{n}`.
 
 ## Keys
 

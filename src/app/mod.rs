@@ -3,6 +3,7 @@
 mod crop_tool;
 mod export_ui;
 mod panels;
+mod strip;
 mod theme;
 mod view;
 mod widgets;
@@ -12,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, Stroke, Vec2};
 use eframe::egui_wgpu;
 use egui_phosphor::regular as ph;
 
@@ -41,6 +42,8 @@ pub struct Prefs {
     /// Filmstrip height at the bottom and width on the left (points; resizable).
     pub filmstrip_h: f32,
     pub filmstrip_w: f32,
+    /// Filmstrip side in the export window; `None`: as in the main window.
+    pub export_strip_left: Option<bool>,
 }
 
 /// Filmstrip size limits: small enough to recognize a photo, large enough to compare a
@@ -50,7 +53,7 @@ const FILMSTRIP_W: (f32, f32) = (100.0, 360.0);
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0, filmstrip_h: 100.0, filmstrip_w: 150.0 }
+        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0, filmstrip_h: 100.0, filmstrip_w: 150.0, export_strip_left: None }
     }
 }
 
@@ -876,78 +879,14 @@ impl LjosApp {
     }
 
     fn filmstrip(&mut self, ui: &mut egui::Ui, vertical: bool) {
-        let mut clicked = None;
-        let mut reject_click = None;
         let scroll = std::mem::take(&mut self.scroll_to_current);
-        let (cell, area) = if vertical {
-            let w = ui.available_width() - 4.0;
-            (Vec2::new(w, w / 1.5), egui::ScrollArea::vertical())
-        } else {
-            let h = ui.available_height() - 6.0;
-            (Vec2::new(h * 1.5, h), egui::ScrollArea::horizontal())
-        };
-        if !vertical && ui.rect_contains_pointer(ui.max_rect()) {
-            // A vertical wheel scrolls the horizontal strip too.
-            ui.input_mut(|i| {
-                if i.smooth_scroll_delta.x == 0.0 {
-                    i.smooth_scroll_delta.x = i.smooth_scroll_delta.y;
-                    i.smooth_scroll_delta.y = 0.0;
-                }
-            });
-        }
-        area.auto_shrink([false, false]).show(ui, |ui| {
-            let mut body = |ui: &mut egui::Ui| {
-                for (i, p) in self.photos.iter().enumerate() {
-                    let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
-                    if scroll && Some(i) == self.current {
-                        resp.scroll_to_me(Some(egui::Align::Center));
-                    }
-                    if ui.is_rect_visible(rect) {
-                        let painter = ui.painter_at(rect);
-                        painter.rect_filled(rect, 5.0, Color32::from_gray(30));
-                        let inner = rect.shrink(4.0);
-                        if let Some(t) = &p.thumb {
-                            let ts = t.resolution_vec2();
-                            let s = (inner.width() / ts.x).min(inner.height() / ts.y);
-                            let r = Rect::from_center_size(inner.center(), ts * s);
-                            let tint = if p.rejected { Color32::from_gray(70) } else { Color32::WHITE };
-                            painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
-                        } else if p.thumb_failed {
-                            painter.text(inner.center(), egui::Align2::CENTER_CENTER, ph::WARNING, egui::FontId::proportional(18.0), theme::TEXT_WEAK);
-                        }
-                        if p.rejected {
-                            painter.text(inner.center(), egui::Align2::CENTER_CENTER, ph::PROHIBIT, egui::FontId::proportional(28.0), Color32::from_rgb(225, 70, 55));
-                        }
-                        if p.edited {
-                            painter.circle_filled(rect.right_top() + Vec2::new(-8.0, 8.0), 3.0, theme::ACCENT);
-                        }
-                        if Some(i) == self.current {
-                            painter.rect_stroke(rect, 5.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
-                        } else if resp.hovered() {
-                            painter.rect_stroke(rect, 5.0, Stroke::new(1.0, theme::ACCENT_DIM), egui::StrokeKind::Inside);
-                        }
-                    }
-                    let resp = resp.on_hover_text(&p.name);
-                    if resp.clicked() {
-                        clicked = Some(i);
-                    }
-                    if resp.secondary_clicked() {
-                        reject_click = Some(i);
-                    }
-                }
-            };
-            if vertical {
-                ui.vertical(|ui| body(ui));
-            } else {
-                ui.horizontal(|ui| body(ui));
-            }
-        });
-        if let Some(i) = clicked {
+        let out = strip::strip(ui, "filmstrip", &self.photos, self.current, vertical, scroll);
+        if let Some(i) = out.clicked {
             self.select(i);
             // The user picked it: it is already in view.
             self.scroll_to_current = false;
         }
-        if let Some(i) = reject_click {
+        if let Some(i) = out.secondary_clicked {
             self.toggle_reject(i);
         }
     }
@@ -958,10 +897,11 @@ impl LjosApp {
             path: self.current_path(),
             settings: &self.settings,
             src: self.source(),
-            lens: self.lens.clone(),
             film: film_lut,
+            photos: &self.photos,
             all: self.photo_paths(false),
             rejected: self.photos.iter().filter(|p| p.rejected).count(),
+            display: self.display.clone(),
         };
         self.export.window(ctx, &mut self.prefs, cur);
     }
@@ -1009,7 +949,7 @@ impl eframe::App for LjosApp {
             // Resizable within limits; the size is kept in the preferences.
             if self.prefs.filmstrip_left {
                 let (lo, hi) = FILMSTRIP_W;
-                let r = egui::Panel::left("filmstrip")
+                let r = egui::Panel::left("filmstrip left")
                     .resizable(true)
                     .default_size(self.prefs.filmstrip_w.clamp(lo, hi))
                     .size_range(lo..=hi)
@@ -1018,7 +958,7 @@ impl eframe::App for LjosApp {
                 self.prefs.filmstrip_w = r.response.rect.width().round().clamp(lo, hi);
             } else {
                 let (lo, hi) = FILMSTRIP_H;
-                let r = egui::Panel::bottom("filmstrip")
+                let r = egui::Panel::bottom("filmstrip bottom")
                     .resizable(true)
                     .default_size(self.prefs.filmstrip_h.clamp(lo, hi))
                     .size_range(lo..=hi)
@@ -1086,7 +1026,7 @@ impl eframe::App for LjosApp {
                 self.move_rejected();
             }
             let film = self.film.get_or_insert_with(crate::film::gold200).clone();
-            self.export.start(r.paths, r.replace, &self.prefs.export, film, &ctx);
+            self.export.start(r.paths, r.targets, r.replace, &self.prefs.export, film, &ctx);
         }
 
         // A photo switch, undo, redo or paste replaced the settings: not an edit.

@@ -137,10 +137,12 @@ shader.
 
 ## App (`src/app/`)
 
-- **Modules:** `mod.rs` (state, library, undo, clipboard, keys, top bar, filmstrip),
+- **Modules:** `mod.rs` (state, library, undo, clipboard, keys, top bar),
+  `strip.rs` (the filmstrip, shared by the main and export windows; its scroll
+  position is kept in thumbnails, so resizing it keeps the first thumbnail in place),
   `view.rs` (canvas, layers, mask handles, pickers), `crop_tool.rs` (crop and straighten
   interaction; its math is `src/crop.rs`), `panels.rs` (right panel, top-bar geometry and
-  mask groups, mask panel), `export_ui.rs` (modal export window, size estimate, export thread),
+  mask groups, mask panel), `export_ui.rs` (export window, its preview thread, export thread),
   `widgets.rs` (slider, histogram, color wheel), `theme.rs` (fonts, colors, logo).
 - **Right panel** is as wide as its widest row, never cut: rows report their natural
   width (`widgets::need`, `need_to`) and `fit_end` sets the width for the next frame,
@@ -167,12 +169,18 @@ shader.
   - Loader (decode + `load_source`).
   - 3 thumbnail workers (embedded JPEG preview, 320 px).
   - One export job at a time.
+  - Export preview: renders the previewed photo at export size, keeps that image
+    while only the encoding changes, encodes it as the file would be, decodes it,
+    converts it from the export space to the monitor's and uploads it in 2048 px
+    texture tiles. A photo other than the one being edited is decoded for it. Only
+    the newest request counts; closing the window frees it all.
 
   All of them wrap their work in `ljos::catch`, so a panic becomes an error.
 - **Autosave.** The sidecar is written 700 ms after the last edit, on photo switch and on
   exit.
 - **Preferences** live in `<config dir>/ljos/prefs.json`: export options, filmstrip
-  position, interface zoom.
+  position and size, the export window's filmstrip position (unset: as the main
+  one), interface zoom.
 - **Canvas interactions:** crop and straighten (`crop_tool.rs`: upright crop over the
   turned photo, handles, rotation knob, line-to-level, angle dial), mask handles with
   resize cursors, WB and HSL pickers (click, or drag a rectangle), click to toggle
@@ -199,14 +207,30 @@ shader.
   - On read, `ljos:Settings` wins. Without it, `crs:` fields are imported, so a
     Lightroom-edited raw opens with its basic settings.
   - An existing sidecar is spliced, never regenerated. See the invariants in CLAUDE.md.
-- **Exports:** EXIF (kamadak experimental writer) and an embedded ICC profile.
-  - JPEG: mozjpeg, progressive, optimized Huffman tables and scans, trellis; 4:2:0 by
-    default (4:4:4 optional).
-  - The dialog estimates the file size: a 6 × 6 grid of 160 px patches is rendered at export
-    scale (Full quality), joined and encoded once, and the bytes per pixel extrapolated
-    (within 1–8 % on the samples; `ljos render ... --estimate` compares).
+- **Exports:** EXIF (kamadak experimental writer) and an embedded ICC profile (v4,
+  from moxcms).
+  - EXIF: every field rawler reads from the raw (camera, lens, exposure, dates and
+    time offsets, serial numbers, artist, copyright, GPS), plus the exported size,
+    Orientation 1, ColorSpace and 300 ppi. rawler doesn't read maker notes, so they
+    don't pass. TIFF gets only Make, Model and DateTime.
+  - JPEG: mozjpeg through `mozjpeg-sys` (`src/jpeg.rs`; the `mozjpeg` crate can't
+    write baseline), trellis quantization and optimized Huffman tables, from the
+    dithered 8-bit image; 4:2:0 ("Optimized color") or 4:4:4 ("Full color");
+    baseline by default, or progressive with optimized scans; JFIF density 300 ppi.
+    No ProPhoto RGB: 8 bits band in its gamut.
+  - File names: a template with `{name}`, `{date}`, `{time}` (from the EXIF capture
+    time) and `{n}` (number in the batch). Names that collide within a batch get
+    -2, -3, … before the check for existing files.
+  - The export window shows the exact file size of the previewed photo (its preview
+    is the encoded file). `ljos render ... --estimate` still estimates from a 6 × 6
+    grid of 160 px patches (within 1–8 % on the samples).
   - TIFF: 16-bit, deflate.
   - PNG: 16-bit.
+  - Cancelling checks between render tiles (`export::Cancelled`), so it stops within
+    the current photo.
+  - The export window is an egui `Modal` at `Order::Middle`. At the default Foreground,
+    a click inside it raises it above its own combo and menu popups, which then open
+    but can't be seen or clicked.
 
 ## Memory notes
 

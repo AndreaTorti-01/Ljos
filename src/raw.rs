@@ -33,6 +33,8 @@ pub struct PhotoMeta {
     pub date_time: Option<String>,
     pub focus_distance: Option<f32>,
     pub lens_focal_range: Option<(f32, f32)>,
+    /// Every EXIF and GPS field the raw has (rawler's reading), passed on to exports.
+    pub exif: rawler::exif::Exif,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,6 +174,7 @@ fn meta_from(md: &rawler::decoders::RawMetadata) -> PhotoMeta {
             .or_else(|| {
                 ex.lens_spec.as_ref().and_then(|s| Some((rat(&s[0])?, rat(&s[1])?)))
             }),
+        exif: ex.clone(),
     }
 }
 

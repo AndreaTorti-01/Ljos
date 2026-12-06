@@ -145,6 +145,8 @@ pub struct Slider<'a> {
     locked: bool,
     logarithmic: bool,
     fine: bool,
+    /// Mouse counts per shown step (1 by default).
+    counts: f32,
 }
 
 pub struct SliderOut {
@@ -309,7 +311,7 @@ fn track(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, lo: f32, hi: f32, step: f
 
 impl<'a> Slider<'a> {
     pub fn new(label: &'a str, v: &'a mut f32, range: std::ops::RangeInclusive<f32>, default: f32) -> Self {
-        Self { label, v, range, default, secondary: false, decimals: 0, suffix: "", locked: false, logarithmic: false, fine: false }
+        Self { label, v, range, default, secondary: false, decimals: 0, suffix: "", locked: false, logarithmic: false, fine: false, counts: 1.0 }
     }
     pub fn secondary(mut self) -> Self {
         self.secondary = true;
@@ -338,11 +340,17 @@ impl<'a> Slider<'a> {
         self
     }
 
+    /// Slower drags: `counts` mouse counts per shown step.
+    pub fn slow(mut self, counts: f32) -> Self {
+        self.counts = counts.max(1.0);
+        self
+    }
+
     pub fn show(self, ui: &mut egui::Ui) -> SliderOut {
-        let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic, fine } = self;
+        let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic, fine, counts } = self;
         let (lo, hi) = (*range.start(), *range.end());
         let grid = slider_step(decimals);
-        let step = if fine { (hi - lo) as f64 / temperature_counts() } else { grid };
+        let step = if fine { (hi - lo) as f64 / temperature_counts() } else { grid / counts as f64 };
         let r = ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 let (font, color) = if secondary {

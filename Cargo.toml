@@ -12,7 +12,7 @@ wgpu = "30"
 naga = { version = "30.0.2", features = ["wgsl-in"] }
 rawler = "0.8"
 moxcms = "0.9"
-mozjpeg = "0.10"
+mozjpeg-sys = "2.2.3"
 rfd = "0.18"
 quick-xml = "0.42"
 tiff = "0.11"

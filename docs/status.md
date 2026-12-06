@@ -186,15 +186,74 @@ Requested by the owner (requirements.md, fifth session):
     - a photo already turned upright by hand keeps its view (its quarter turns
       become 0);
     - otherwise the photo turns upright, and its crop and masks turn with it.
-- **Auto exposure** is scene-aware (docs/color-and-tone.md, "Auto"). Night scenes
-  are darker (lux from EXIF). A large central bright area (a lit subject) is kept
-  from burning. Small lights, the sun and areas clipped in the raw are let go, and
-  the sky and windows still burn somewhat. Checked against the old Auto on 14
-  PlayRaw scenes (`tools/fetch_samples.sh <dir> hard`, docs/testing.md) and the four
-  samples.
+- **Auto exposure** is a percentile estimate with highlight protection
+  (docs/color-and-tone.md, "Auto"). The center-weighted median sets the mid-tones;
+  bright areas of 2 % of the frame or more are kept under raw clip, on a coarse grid
+  that dilutes small lights. The sun, lamps and areas clipped in the raw never set
+  the exposure. Night scenes are darker (lux from EXIF). Checked against the
+  previous Auto on 14 PlayRaw scenes (`tools/fetch_samples.sh <dir> hard`,
+  docs/testing.md) and the four samples.
 - `ljos render --preset auto|reset|gold200` applies a preset and prints the sliders.
 
+## Done (session 9, 2026-12)
+
+- **Export window** covers 95 % of the app: the controls on the right, and on the
+  left a preview of the file as saved (rendered at export size, encoded, decoded and
+  converted to the monitor), with Fit, 100 %, wheel zoom and drag. Its filmstrip picks
+  the photo the preview shows, at the bottom or on the left (follows the main
+  filmstrip until switched in the window). The exact file size of that photo replaces
+  the estimate.
+- **JPEG options:** quality 1–100 (default 90, 4 mouse counts per step), "Optimized
+  color" (4:2:0, default) or "Full color" (4:4:4), "Baseline" (default) or
+  "Progressive". No ProPhoto RGB for JPEG. The ICC profile is v4 (moxcms), the
+  resolution 300 ppi (JFIF and EXIF).
+- **Size:** long and short edge boxes, linked by the photo's shape, capped at the full
+  size.
+- **File names:** a template with `{name}`, `{date}`, `{time}`, `{n}`, a + menu to add
+  them and an example below; names that collide within a batch get -2, -3, ….
+- **EXIF:** every field rawler reads from the raw goes into JPEG and PNG exports,
+  GPS included.
+- **Filmstrip** (`app/strip.rs`, shared): its scroll position is kept in thumbnails,
+  so resizing it leaves the first visible thumbnail in place.
+- `ljos render` takes `--progressive` and `--full-color`.
+- **Checked on the owner's machine** (session 10):
+  - Windows build (MSVC, NASM for mozjpeg-sys): no warnings, 61 tests pass. Exports
+    are baseline JPEG with ICC v4.3, 300 ppi, and EXIF with camera, lens, exposure,
+    dates and the raw's GPS block. On the GPU (RTX 3060), a 24 MP export takes 6 s and
+    a 45 MP one (D850) 11 s, with a 0.9 GB peak. The old `mozjpeg` crate failed on 4 of
+    18 renders on Windows ("JPEG encoder failed"). `mozjpeg-sys` through `jpeg.rs`
+    never did.
+  - Auto, percentile against the previous version (scene-aware), on the 14 hard scenes and the four
+    samples. It is better or equal on all of them. Sunlit areas (s2_golden, w1_museum,
+    w2_hdr) keep detail, with fewer clipped pixels than before. The night scenes still
+    read as night. lossless_compressed_14_bit, at +0.46 EV, clips only specular
+    highlights (0.64 % of pixels against 0.59 % before). The shaded parts of w2_hdr
+    and u3_monaco are dark (median 45–61 of 255), which Shadows lifts. Constants
+    unchanged.
+  - The export window in the headless GUI (WSL, Xvfb), at interface zoom 1 and at
+    1.25 with scale factor 1.5. Fixed as a result:
+    - its combo and + menu popups opened under the window after any click in it;
+    - typing in an edge box rewrote it while typing;
+    - the export filmstrip took the main strip's size, which could crush the
+      preview (it now takes at most a fifth of the window);
+    - the main filmstrip reused one side's size on the other (one panel id for both);
+    - a long name template was clipped;
+    - the size line showed the previous photo's or format's numbers while busy;
+    - the edge rows vanished while a photo loaded;
+    - cancelling waited for the current photo to finish;
+    - Esc closed the window instead of an open popup.
+
 ## Known issues / next technical work
+
+- **Maker notes** don't pass to exports: rawler doesn't read them as a block. TIFF
+  exports get only Make, Model and DateTime.
+- **Export preview of a large photo** holds the 16-bit render, the decoded file and
+  its textures: about 30 B/px (720 MB for 24 MP) while the window is open. With a
+  45 MP D850 on lavapipe, Ljós peaked at 2.4 GB, which includes lavapipe's "GPU" memory.
+  The preview took 14 s there. A quality change encodes again without a render
+  (7–11 s for 45 MP).
+- **File names with `{date}` or `{time}`** read each photo's EXIF when the export
+  starts, on the UI thread: a short pause for hundreds of photos.
 
 - **Auto without EXIF exposure data** (a manual lens with no f-number, as in
   `n3_rain.CR2` and `n4_sodium.CR2`) can't estimate lux, so a night scene is metered
@@ -225,8 +284,8 @@ Requested by the owner (requirements.md, fifth session):
   one. Rejecting moves only the raw and its sidecar, not a paired JPEG.
 - **No GPU tests.** A CPU reference oracle for a few passes would help; LightCraft does
   this.
-- **Clippy** has 6 style lints (too_many_arguments and the like), none of them real
-  problems.
+- **Clippy** has 22 style lints (constant `chunks_exact` sizes, casts to the same
+  type, too_many_arguments and the like), none of them real problems.
 
 ## Proposed extras (awaiting the owner's decision; don't build without a yes)
 
@@ -235,6 +294,13 @@ Requested by the owner (requirements.md, fifth session):
 - X-Trans demosaic for Fujifilm
 - writing crop/orientation to `crs:`/`tiff:Orientation`, so Lightroom sees the crop
 - moving paired JPEGs along with rejected raws
+
+## Questions for the owner
+
+- jpegli isn't used: at Optimized color (the default) its files are 20 % larger than
+  mozjpeg's at equal quality. At Full color they are 20 % smaller. Use jpegli for
+  Full color only? That adds a CMake and C++ build of libjxl, untested on MSVC.
+- The resolution tag is 300 ppi. Keep it, or 240 like Lightroom?
 
 ## Decisions log
 
@@ -247,11 +313,19 @@ Requested by the owner (requirements.md, fifth session):
   interop, and only Ljós's own `crs:` keys are ever replaced.
 - **Glow** moved from a display-referred screen blend to scene-linear halation, calibrated
   to spektrafilm.
+- **Session 9 choices** (revisit if wrong):
+  - mozjpeg stays, jpegli doesn't. Measured on six samples at 2400 px against
+    SSIMULACRA2, at equal scores of 78–86 (geometric means): jpegli files are 20 %
+    larger at 4:2:0 (the default; 5–37 % per photo) and 20 % smaller at 4:4:4.
+    jpegli 4:4:4 is 4 % smaller than mozjpeg 4:2:0. jpegli also needs CMake and a
+    C++ build (libjxl), untested with MSVC.
+  - 300 ppi as the resolution tag; quality slider at 4 mouse counts per step.
+  - The export's "This photo" is the photo in the preview.
 - **Session 8 choices** (revisit if wrong):
-  - Auto's constants are choices, tuned on 14 hard scenes: night darkening up to
-    1.5 EV, sky weight 0.12, burn weight 2.5, regions from 0.3–3 % of the frame
-    counted. The 200 lux → 0.1 lux span comes from Night Sight. The ±1 EV key range
-    narrows Reinhard's ±2 EV.
+  - Auto's constants are choices, checked on 14 hard scenes: night darkening up to
+    1.5 EV, highlights at the 98th percentile of a 48-cell grid kept at 3 EV over
+    grey, at most 2.5 EV of pull. The 200 lux → 0.1 lux span comes from Night Sight.
+    The ±1 EV key range narrows Reinhard's ±2 EV.
   - Old sidecars: the view of a photo turned upright by hand is kept; one left
     sideways is turned upright with its crop.
 - **Session 7 choices** (revisit if wrong):

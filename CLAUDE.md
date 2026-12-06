@@ -93,9 +93,10 @@ render and about 30 s for a 24 MP export.
 | `src/xmp.rs` | `.xmp2` sidecar read/write: `crs:` fields (Lightroom compatible), `ljos:Settings` JSON, crop fields |
 | `src/presets.rs` | Reset / Auto / Kodak Gold 200 presets, auto noise reduction |
 | `src/display_icc.rs` | monitor ICC profile detection (Windows, macOS, Linux) |
-| `src/export.rs` | JPEG (mozjpeg) / TIFF16 / PNG16 with EXIF and ICC, atomic writes, size estimate |
+| `src/export.rs` | JPEG / TIFF16 / PNG16 with EXIF (every raw field, GPS too) and ICC, file name templates, atomic writes, size estimate |
+| `src/jpeg.rs` | mozjpeg through its C API (`mozjpeg-sys`): baseline/progressive, 4:2:0/4:4:4, ICC, density |
 | `src/library.rs` | folder scan, thumbnail threads, moving rejects to `Rejected/` |
-| `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar, filmstrip), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export panel), `widgets.rs`, `theme.rs` |
+| `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, options), `widgets.rs`, `theme.rs` |
 | `build.rs`, `assets/ljos.ico` | Windows: icon embedded in the executable (`winresource`) |
 | `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
 | `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |

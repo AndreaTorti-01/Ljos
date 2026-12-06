@@ -4,6 +4,11 @@ The owner requires both kinds of checks: unit tests, and a look at real renders 
 running UI. The cloud container has no GPU. wgpu runs on lavapipe (software Vulkan), and
 the GUI runs on Xvfb.
 
+On the owner's Windows machine (RTX 3060), CLI renders run natively on the GPU: a
+1200 px Auto render takes about 2 s, a 24 MP export 6 s, a 45 MP one 11 s (peak 0.9 GB).
+The GUI never opens on the owner's screen: it runs headless in WSL (see "Headless GUI
+from Windows").
+
 ## Unit tests
 
 `cargo test --release` covers:
@@ -63,8 +68,8 @@ default render with NR, clarity, dehaze, glow, texture and lens corrections on. 
 | `h1_beach.NEF` | beach, bright cumulus | 15398 |
 
 `ljos render in.NEF out.jpg --preset auto` applies Auto (also `reset`, `gold200`) and
-prints the sliders it set; `RUST_LOG=ljos::auto=debug` adds the metering: mid-tone and
-final exposure, the lux estimate and the bright regions.
+prints the sliders it set; `RUST_LOG=ljos::auto=debug` adds the metering: the mid-tone
+exposure, the highest one the highlights allow, the final one and the lux estimate.
 
 Keep raws and screenshots out of the repo: put them in the session scratchpad.
 
@@ -82,6 +87,9 @@ convert full.jpg -crop 700x500+2600+1800 +repage crop.png      # 100% crops for 
 - `--variants` writes fixed names into the output folder, so use one folder per photo.
 - On lavapipe, a 1600 px render takes about 10 s including decode, and a full-resolution
   render about 30 s.
+- To compare against an older commit, build it in a worktree with
+  `CARGO_TARGET_DIR` set to this checkout's `target`: only the ljos crate recompiles.
+  Copy each binary out before building the next.
 
 ## Headless GUI
 
@@ -105,7 +113,9 @@ tools/ui.sh key Right                                    # next photo
 tools/ui.sh stop
 ```
 
-`tools/ui.sh` with no arguments prints every command. `start` takes `-z 1.25` (interface
+`tools/ui.sh` with no arguments prints every command, among them `dblclick <name>`,
+`pan <name> <dx> <dy>` (press, move, release) and `scroll <n> <name>` (the wheel over a
+mark, e.g. `export:preview` or `export:filmstrip`, instead of the panel). `start` takes `-z 1.25` (interface
 zoom), `-s 1.5` (`WINIT_X11_SCALE_FACTOR`), `-g 1000x700` (window size) and `-Q`.
 
 The preview stays at quick quality unless `-Q` is given (`LJOS_FAST_PREVIEW=1`): the
@@ -128,7 +138,11 @@ each frame: name, x, y, w, h in physical pixels, and its text. `widgets::mark` a
 | `button:<tooltip's first words>` | icon buttons, e.g. `button:Crop` |
 | `button:Add a radial mask`, `button:Export` | open the mask panel and the export window |
 | `button:Back to the controls` | closes the mask panel |
-| `dialog:export`, `format:<JPEG, TIFF 16, PNG 16>`, `button:All`, `button:Export and move`, `button:Close` | export window and its controls |
+| `dialog:export`, `format:<JPEG, TIFF 16, PNG 16>`, `button:All`, `button:This photo`, `button:Export and move`, `button:Close` | export window and its controls |
+| `export:preview` (text = `busy`, `<w>x<h>` or `error`), `export:size` (bytes, or `busy`), `button:Fit`, `button:100%` | export preview, file size, zoom |
+| `value:Long edge`, `value:Short edge`, `value:Quality`, `button:Optimized color`, `button:Full color`, `button:Baseline`, `button:Progressive`, `combo:space` (text = the space), `item:<space>` | export options, the color space menu's items while it is open |
+| `edit:Name` (text = template), `button:Add to the name`, `item:{name}` …, `button:The raw's name`, `name:example` | file name template, its menu, its reset button, the example name |
+| `filmstrip:<file>`, `export strip:<file>`, `export:filmstrip` | thumbnails of the main and export filmstrips, the export strip area |
 | `panel`, `canvas`, `filmstrip` | areas |
 | `monitor` | monitor profile indicator (text = what it shows) |
 | `render` | `busy` or `idle` |
@@ -160,7 +174,26 @@ drags the filmstrip's inner edge by `d` px (positive grows it).
   without `libxkbcommon-x11-0` Ljós panics at start). A failed start prints the log's
   last lines.
 
+### Headless GUI from Windows
+
+WSL's Ubuntu runs `tools/ui.sh` on Xvfb, so nothing appears on the screen. It has only
+lavapipe (no Vulkan driver for the GPU), so the times above apply.
+
+- Keep a Linux clone at `~/Ljos` in WSL (the build is much faster there than on
+  `/mnt/c`), copy changed files over and `cargo build --release` there.
+- `wsl -- bash -lc '...'` mangles `$` and newlines. Write the commands to a script and
+  run `wsl -d Ubuntu -- bash -l -s < script.sh`.
+- `ui.sh` unsets `WAYLAND_DISPLAY` (WSLg would show the window on the screen) and
+  starts Xvfb and Ljós with `setsid` (otherwise they die when the `wsl` call returns).
+- Put screenshots under `/mnt/c/...` to view them from Windows.
+
 ### Other notes
+
+- In the export window, `button:Fit`, `button:100%` and `button:Close` also exist in
+  the main window: the export's own are the `#2` entries. `map` still lists the main
+  window's marks under the dialog. Clicking `button:Export` while the dialog is open
+  closes it.
+- The export window fades in: `wait 4` before its first `shot`.
 
 - The window is 1500×950 on a 1600×1000 screen. Look at shots downscaled and crop for
   detail, or pass a mark name to `shot`.
