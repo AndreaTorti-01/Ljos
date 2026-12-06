@@ -159,3 +159,17 @@ The owner asked for these (several were first-session proposals):
 - **The film lock state** is saved in the `.xmp2` sidecar.
 - **No logo** in the corner; a small indicator of the detected monitor color space, or a
   discreet warning when there is none.
+
+## Added in the seventh session
+
+- **Lens:** the lens menu has a fixed width and never sets the panel's width. A long
+  name fades out at its end; hovering shows it whole. With Auto chosen, the menu shows
+  "Auto" and, below it in light grey, the detected lens.
+- **White balance:** one Daylight, plus other known kinds of light (fluorescent and the
+  like) in place of the extra daylight variants.
+- **Export:** a window centered over a darkened Ljós, the only thing that takes clicks,
+  closed with an X; clicking the dark background does nothing. (Fixes the export panel
+  closing for good after choosing PNG or TIFF.)
+- **Export and move rejected:** one action in the export window moves the rejected
+  photos into the Rejected folder and exports all the others, stated in as few words as
+  possible.

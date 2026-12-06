@@ -900,7 +900,7 @@ impl LjosApp {
         let (t, tint) = crate::color::xy_to_temp_tint(xy);
         let b = &mut self.settings.basic;
         b.wb_mode = WbMode::Custom;
-        b.temperature = (t.round() as f32).clamp(2000.0, 50000.0);
+        b.temperature = (t.round() as f32).clamp(1900.0, 50000.0);
         b.tint = (tint.round() as f32).clamp(-150.0, 150.0);
         self.tool = Tool::None;
     }

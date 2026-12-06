@@ -140,7 +140,7 @@ shader.
 - **Modules:** `mod.rs` (state, library, undo, clipboard, keys, top bar, filmstrip),
   `view.rs` (canvas, layers, mask handles, pickers), `crop_tool.rs` (crop and straighten
   interaction; its math is `src/crop.rs`), `panels.rs` (right panel, top-bar geometry and
-  mask groups, mask panel), `export_ui.rs` (export panel, size estimate, export thread),
+  mask groups, mask panel), `export_ui.rs` (modal export window, size estimate, export thread),
   `widgets.rs` (slider, histogram, color wheel), `theme.rs` (fonts, colors, logo).
 - **Right panel** is as wide as its widest row, never cut: rows report their natural
   width (`widgets::need`, `need_to`) and `fit_end` sets the width for the next frame,

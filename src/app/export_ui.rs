@@ -1,5 +1,5 @@
-//! Export: the top-bar button, the export dialog (with an estimate of the file size)
-//! and the background export thread.
+//! Export: the top-bar button, the export dialog (a modal window, with an estimate of
+//! the file size) and the background export thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -47,8 +47,8 @@ pub struct ExportUi {
     gpu: Gpu,
     open: bool,
     job: Option<Job>,
-    /// Paths to export, and whether existing files are replaced.
-    request: Option<(Vec<PathBuf>, bool)>,
+    /// What the user asked for this frame.
+    request: Option<Request>,
     /// Files that would be written over: the user chooses first.
     conflict: Option<Conflict>,
     est: Estimate,
@@ -56,7 +56,16 @@ pub struct ExportUi {
 
 struct Conflict {
     paths: Vec<PathBuf>,
+    move_rejected: bool,
     existing: Vec<PathBuf>,
+}
+
+/// An export to start: the photos, whether existing files are replaced, and whether
+/// the rejected photos are moved into `Rejected/` first.
+pub struct Request {
+    pub paths: Vec<PathBuf>,
+    pub replace: bool,
+    pub move_rejected: bool,
 }
 
 /// What the dialog needs from the app.
@@ -66,8 +75,14 @@ pub struct Current<'a> {
     pub src: Option<Arc<Source>>,
     pub lens: Option<LensCorrection>,
     pub film: Option<Arc<FilmLut>>,
+    /// Photos not marked as rejected.
     pub all: Vec<PathBuf>,
+    /// How many are marked as rejected.
+    pub rejected: usize,
 }
+
+/// Width of the dialog's content.
+const WIDTH: f32 = 360.0;
 
 fn human(bytes: u64) -> String {
     let b = bytes as f64;
@@ -107,8 +122,8 @@ impl ExportUi {
         }
     }
 
-    /// Paths the user asked to export this frame.
-    pub fn take_request(&mut self) -> Option<(Vec<PathBuf>, bool)> {
+    /// The export the user asked for this frame.
+    pub fn take_request(&mut self) -> Option<Request> {
         self.request.take()
     }
 
@@ -146,13 +161,29 @@ impl ExportUi {
         }
     }
 
-    /// The export settings, shown in place of the editing controls.
-    pub fn panel(&mut self, ui: &mut egui::Ui, prefs: &mut Prefs, cur: Current<'_>) {
+    /// The export dialog, centered over a darkened window. Nothing else takes clicks
+    /// while it is open; the X button or Esc closes it, a click outside does nothing.
+    pub fn window(&mut self, ctx: &egui::Context, prefs: &mut Prefs, cur: Current<'_>) {
+        if !self.open {
+            return;
+        }
+        let frame = egui::Frame::popup(&ctx.global_style()).fill(theme::PANEL).inner_margin(egui::Margin::same(16)).corner_radius(10);
+        let m = egui::Modal::new(egui::Id::unique("export dialog")).backdrop_color(egui::Color32::from_black_alpha(160)).frame(frame).show(ctx, |ui| {
+            ui.set_width(WIDTH);
+            self.contents(ui, prefs, cur);
+            super::widgets::mark(ui, "dialog:export", ui.min_rect());
+        });
+        if m.is_top_modal && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !ctx.egui_wants_keyboard_input() {
+            self.close();
+        }
+    }
+
+    fn contents(&mut self, ui: &mut egui::Ui, prefs: &mut Prefs, cur: Current<'_>) {
         let mut changed = false;
         ui.horizontal(|ui| {
             ui.label(RichText::new("Export").size(16.0).color(theme::TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if super::widgets::icon_button(ui, ph::X, "Back to the controls").clicked() {
+                if super::widgets::icon_button(ui, ph::X, "Close").clicked() {
                     self.close();
                 }
             });
@@ -163,7 +194,9 @@ impl ExportUi {
             ui.label(RichText::new("Format").color(theme::TEXT_WEAK));
             ui.horizontal(|ui| {
                 for (f, n) in [(Format::Jpeg, "JPEG"), (Format::Tiff16, "TIFF 16"), (Format::Png16, "PNG 16")] {
-                    changed |= ui.selectable_value(&mut e.format, f, n).changed();
+                    let r = ui.selectable_value(&mut e.format, f, n);
+                    super::widgets::mark(ui, &format!("format:{n}"), r.rect);
+                    changed |= r.changed();
                 }
             });
             ui.end_row();
@@ -248,33 +281,59 @@ impl ExportUi {
             });
             if let Some(replace) = choice {
                 let c = self.conflict.take().unwrap();
-                self.request = Some((c.paths, replace));
+                self.request = Some(Request { paths: c.paths, replace, move_rejected: c.move_rejected });
             }
             return;
         }
-        let mut want: Option<Vec<PathBuf>> = None;
+        let mut want: Option<(Vec<PathBuf>, bool)> = None;
+        let n = cur.all.len();
         ui.horizontal(|ui| {
             if ui.add_enabled(!busy && cur.path.is_some(), egui::Button::new(format!("{}  This photo", ph::IMAGE))).clicked()
                 && let Some(p) = &cur.path
             {
-                want = Some(vec![p.clone()]);
+                want = Some((vec![p.clone()], false));
             }
-            let n = cur.all.len();
-            if n > 1
-                && ui
-                    .add_enabled(!busy, egui::Button::new(format!("{}  All ({n})", ph::IMAGES)))
-                    .on_hover_text("Every photo not marked as rejected")
-                    .clicked()
-            {
-                want = Some(cur.all.clone());
+            if n > 1 {
+                let tip = if cur.rejected > 0 { "Every photo not marked as rejected" } else { "Every photo in the filmstrip" };
+                let r = ui.add_enabled(!busy, egui::Button::new(format!("{}  All {n}", ph::IMAGES))).on_hover_text(tip);
+                super::widgets::mark(ui, "button:All", r.rect);
+                if r.clicked() {
+                    want = Some((cur.all.clone(), false));
+                }
             }
         });
-        if let Some(paths) = want {
+        // Export the keepers and move the rejected photos out of the folder, in one go.
+        if cur.rejected > 0 && n > 0 {
+            ui.add_space(10.0);
+            egui::Frame::new().fill(egui::Color32::from_white_alpha(8)).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let plural = |k: usize| if k == 1 { "photo" } else { "photos" };
+                let line = |ui: &mut egui::Ui, icon: &str, count: String, what: &str| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icon).size(15.0).color(theme::ACCENT));
+                        ui.label(RichText::new(count).color(theme::TEXT).strong());
+                        ui.label(RichText::new(what).color(theme::TEXT_WEAK));
+                    });
+                };
+                line(ui, ph::EXPORT, format!("{n} {}", plural(n)), "exported");
+                let r = cur.rejected;
+                line(ui, ph::TRAY_ARROW_DOWN, format!("{r} rejected"), "moved into the Rejected folder");
+                ui.label(RichText::new("Nothing is deleted. Sidecars move with their photos.").size(11.0).color(theme::TEXT_WEAK));
+                ui.add_space(4.0);
+                let b = egui::Button::new(RichText::new("Export and move").color(egui::Color32::from_rgb(30, 22, 12))).fill(theme::ACCENT).corner_radius(6);
+                let r = ui.add_enabled(!busy, b);
+                super::widgets::mark(ui, "button:Export and move", r.rect);
+                if r.clicked() {
+                    want = Some((cur.all.clone(), true));
+                }
+            });
+        }
+        if let Some((paths, move_rejected)) = want {
             let existing: Vec<PathBuf> = paths.iter().map(|p| export::natural_path(p, e)).filter(|p| p.exists()).collect();
             if existing.is_empty() {
-                self.request = Some((paths, false));
+                self.request = Some(Request { paths, replace: false, move_rejected });
             } else {
-                self.conflict = Some(Conflict { paths, existing });
+                self.conflict = Some(Conflict { paths, move_rejected, existing });
             }
         }
         if let Some(j) = &self.job {

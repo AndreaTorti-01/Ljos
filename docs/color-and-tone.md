@@ -11,14 +11,27 @@ This is the camera-independent reference the owner asked for: tools never see ca
   result to D50.
 - **White balance** uses DNG SDK temperature/tint semantics: the Robertson table and
   `TINT_SCALE = -3000`. That makes the Temperature/Tint numbers comparable to Lightroom's.
-  - Modes: As Shot (from the raw's pre-multipliers), Auto (from the proxy image),
-    Daylight, Tungsten and Custom.
-  - Daylight and Tungsten are the CIE standard illuminants D55 (x 0.33242, y 0.34743)
-    and A (2856 K, x 0.44757, y 0.40745), set as exact chromaticities. A is one of the
-    two illuminants camera matrices are calibrated at. Cloudy, Shade, Flash and
-    Fluorescent are left out: those lights vary by sky, flash unit or tube, so any fixed
-    value would be a guess. The `crs:` fields store Daylight/Tungsten as Custom with
-    their temperature/tint, since Lightroom's own presets use other numbers.
+  - Modes: As Shot (from the raw's pre-multipliers), Auto (from the proxy image), the
+    light sources below, and Custom.
+  - Each light source is a CIE illuminant, set as its exact xy chromaticity (2°
+    observer; CIE 15:2004 for D55, A and FL11, CIE 15:2018 for the LED and HP sets):
+
+    | Menu | Illuminant | x | y | CCT |
+    |---|---|---|---|---|
+    | Daylight | D55 | 0.33242 | 0.34743 | 5503 K |
+    | Tungsten | A | 0.44757 | 0.40745 | 2856 K |
+    | Fluorescent | FL11 (tri-band) | 0.38052 | 0.37713 | 4000 K |
+    | Warm white LED | LED-B2 | 0.4357 | 0.4012 | 2998 K |
+    | Cool white LED | LED-B3 | 0.3756 | 0.3723 | 4103 K |
+    | Sodium lamp | HP1 (high-pressure sodium) | 0.5330 | 0.4150 | 1959 K |
+
+    A is one of the two illuminants camera matrices are calibrated at. Cloudy, Shade
+    and Flash are left out: no standard gives them a chromaticity (sky and flash units
+    vary), so any fixed value would be a guess. The temperature slider starts at
+    1900 K so the sodium lamp shows without being clamped. The `crs:` fields store
+    these as Custom with their temperature/tint, since Lightroom's own presets use
+    other numbers. Sidecars from session 6 with D50, D65 or D75 are read as Custom with
+    the same white (`Basic::upgrade`).
   - The picker samples a neutral from the proxy (a click: one spot; a drag: the mean of
     a 12 × 12 grid over the rectangle), inverts it to xy, and converts that to
     temperature/tint.

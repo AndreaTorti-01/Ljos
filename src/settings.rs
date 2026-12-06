@@ -13,11 +13,18 @@ pub enum WbMode {
     Daylight,
     /// CIE standard illuminant A (incandescent tungsten, 2856 K).
     Tungsten,
-    /// CIE illuminant D50 (daylight, about 5000 K).
+    /// CIE FL11 (tri-band fluorescent, 4000 K).
+    Fluorescent,
+    /// CIE LED-B2 (warm white LED, 2998 K).
+    LedWarm,
+    /// CIE LED-B3 (cool white LED, 4103 K).
+    LedCool,
+    /// CIE HP1 (high-pressure sodium, 1959 K).
+    Sodium,
+    /// Older sidecars only (session 6 offered D50, D65 and D75 as daylight choices):
+    /// turned into Custom with the same white on load (`Basic::upgrade`).
     D50,
-    /// CIE standard illuminant D65 (daylight, about 6500 K).
     D65,
-    /// CIE illuminant D75 (north sky daylight, about 7500 K).
     D75,
 }
 
@@ -28,10 +35,26 @@ impl WbMode {
         match self {
             WbMode::Daylight => Some(c::D55_XY),
             WbMode::Tungsten => Some(c::A_XY),
+            WbMode::Fluorescent => Some(c::FL11_XY),
+            WbMode::LedWarm => Some(c::LED_B2_XY),
+            WbMode::LedCool => Some(c::LED_B3_XY),
+            WbMode::Sodium => Some(c::HP1_XY),
             WbMode::D50 => Some(c::D50_XY),
             WbMode::D65 => Some(c::D65_CIE_XY),
             WbMode::D75 => Some(c::D75_XY),
             WbMode::AsShot | WbMode::Auto | WbMode::Custom => None,
+        }
+    }
+}
+
+impl Basic {
+    /// Replaces white balance modes Ljós no longer offers by Custom with the same white.
+    pub fn upgrade(&mut self) {
+        if matches!(self.wb_mode, WbMode::D50 | WbMode::D65 | WbMode::D75) {
+            let (t, tint) = crate::color::xy_to_temp_tint(self.wb_mode.illuminant_xy().unwrap());
+            self.wb_mode = WbMode::Custom;
+            self.temperature = t.round() as f32;
+            self.tint = tint.round() as f32;
         }
     }
 }
@@ -362,3 +385,21 @@ pub enum FilmProfile {
 
 pub const MAX_MASKS: usize = 16;
 pub const MAX_HSL_POINTS: usize = 16;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_daylight_modes_become_custom() {
+        let mut b = Basic { wb_mode: WbMode::D65, ..Default::default() };
+        b.upgrade();
+        assert_eq!(b.wb_mode, WbMode::Custom);
+        assert!((b.temperature - 6504.0).abs() <= 2.0, "{}", b.temperature);
+        let s: Settings = serde_json::from_str(r#"{"basic":{"wb_mode":"D75"}}"#).unwrap();
+        assert_eq!(s.basic.wb_mode, WbMode::D75);
+        let mut b = Basic { wb_mode: WbMode::Sodium, ..Default::default() };
+        b.upgrade();
+        assert_eq!(b.wb_mode, WbMode::Sodium);
+    }
+}

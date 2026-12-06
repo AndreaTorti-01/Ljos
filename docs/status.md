@@ -158,6 +158,24 @@ Requested by the owner (requirements.md, fifth session):
   `tools/run_ui.sh`. `LJOS_POINTER_DRAG=1` makes slider drags count pointer motion,
   because Xvfb drops raw motion. Guide and subagent brief: docs/testing.md.
 
+## Done (session 7, 2026-12)
+
+- **Lens menu** is as wide as a slider row and never sets the panel's width. A longer
+  name fades out over its last 24 px (glyph vertex alpha, `widgets::faded_text`); the
+  tooltip has it whole. With Auto, the menu reads "Auto" and a grey line under it names
+  the detected lens (or why there is no profile). The name shortening is gone.
+- **White balance:** one Daylight (D55); D50, D65 and D75 are gone from the menu (old
+  sidecars read them as Custom with the same white). New: Fluorescent (CIE FL11),
+  Warm white LED (LED-B2), Cool white LED (LED-B3), Sodium lamp (HP1). Values and
+  sources in docs/color-and-tone.md. The temperature slider starts at 1900 K.
+- **Export** is a modal window centered over the darkened app: an X or Esc closes it,
+  a click outside does nothing, and no shortcut works behind it. This replaces the
+  panel that closed for good after choosing PNG or TIFF.
+- **Export and move:** when some photos are rejected, the export window has a box
+  stating "N photos exported" and "M rejected moved into the Rejected folder", a line
+  saying nothing is deleted, and an "Export and move" button. The move happens when
+  the export starts (after the Replace / Keep both prompt, if any).
+
 ## Known issues / next technical work
 
 - **Full-quality preview cost.** At fit, a full-quality render processes the whole sensor
@@ -204,6 +222,14 @@ Requested by the owner (requirements.md, fifth session):
   interop, and only Ljós's own `crs:` keys are ever replaced.
 - **Glow** moved from a display-referred screen blend to scene-linear halation, calibrated
   to spektrafilm.
+- **Session 7 choices** (revisit if wrong):
+  - Fluorescent is FL11 (tri-band, the common modern tube and compact bulb), not FL2
+    (older cool white halophosphate).
+  - LEDs: LED-B2 (2998 K) as warm white and LED-B3 (4103 K) as cool white, the two
+    most common bulb ratings (3000 K, 4000 K).
+  - Cloudy = D65 and Shade = D75 is a common convention, but no standard states it,
+    so they're left out.
+  - The export window stays open while an export runs (its progress bar is there).
 - **Session 5 choices** (revisit if wrong):
   - Temperature (logarithmic) moves by a constant ratio per count, the one that is 1 K
     at 2000 K (about 2.5 K per count at 5000 K); 1 K everywhere would need ~48 000
@@ -214,9 +240,10 @@ Requested by the owner (requirements.md, fifth session):
     as in Lightroom's Upright) fail on photos without strong straight lines (portraits,
     foliage, the bench sample) and are fooled by deliberately slanted lines, so it
     misses the "extremely reliable" bar.
-  - White balance presets: only CIE illuminants with exact chromaticities: A
-    (Tungsten), D50, D55 (Daylight), D65, D75 (D50, D65, D75 added in session 6). Cloudy, Shade, Flash and Fluorescent vary with the light
-    source, so they'd be approximations.
+  - White balance presets: only CIE illuminants with exact chromaticities. Since
+    session 7: Daylight (D55), Tungsten (A), Fluorescent (FL11), warm and cool white
+    LED (LED-B2, LED-B3), Sodium lamp (HP1). Cloudy, Shade and Flash have no standard
+    chromaticity, so they'd be approximations.
   - Single-file export on Windows: not reproduced on Linux, where it works with
     absolute and relative paths. Opened paths are now absolute and the export moved to
     the new panel; to confirm on Windows.

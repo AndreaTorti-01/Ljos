@@ -296,6 +296,7 @@ fn settings_from_attrs(all: &BTreeMap<String, String>) -> Result<Option<Settings
         let v: serde_json::Value = serde_json::from_str(js).context("ljos:Settings")?;
         let has_preset = v.get("preset").is_some();
         let mut s: Settings = serde_json::from_value(v).context("ljos:Settings")?;
+        s.basic.upgrade();
         if !has_preset {
             // Written before presets existed: an edit, not a preset.
             s.preset = crate::settings::Preset::Custom;

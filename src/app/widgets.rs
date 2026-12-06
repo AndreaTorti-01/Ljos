@@ -604,6 +604,33 @@ pub fn lock_rule(ui: &mut egui::Ui, closed: bool, tip: &str) -> egui::Response {
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
 }
 
+/// One line of text in `rect` (vertically centered, from its left edge). When it is
+/// longer than the rect, its end fades out over the last `fade` points instead of
+/// being cut. Returns whether it didn't fit.
+pub fn faded_text(ui: &egui::Ui, rect: Rect, text: &str, font: FontId, color: Color32, fade: f32) -> bool {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font, color);
+    let pos = Pos2::new(rect.left(), rect.center().y - galley.size().y * 0.5);
+    let long = galley.size().x > rect.width();
+    if !long {
+        ui.painter().galley(pos, galley, color);
+        return false;
+    }
+    // Scale each glyph vertex's alpha by its distance from the right edge: a smooth
+    // ramp across glyphs (the vertex colors are interpolated).
+    let mut g = (*galley).clone();
+    let end = rect.right();
+    for row in &mut g.rows {
+        let x0 = pos.x + row.pos.x;
+        let r = std::sync::Arc::make_mut(&mut row.row);
+        for v in &mut r.visuals.mesh.vertices {
+            let t = ((end - (x0 + v.pos.x)) / fade).clamp(0.0, 1.0);
+            v.color = v.color.gamma_multiply(t * t * (3.0 - 2.0 * t));
+        }
+    }
+    ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(pos, std::sync::Arc::new(g), color);
+    true
+}
+
 /// Icon button (Phosphor glyph) with a tooltip.
 pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
     let r = ui.add(egui::Button::new(egui::RichText::new(icon).size(16.0))).on_hover_text(tip);

@@ -14,7 +14,7 @@
 //! noise reduction, the edge mask for sharpening masking; the selected range for HSL
 //! points; the mask for mask controls.
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Rect, RichText, Sense, Vec2};
 use egui_phosphor::regular as ph;
 
 use super::widgets::{self, Slider, SliderOut};
@@ -176,27 +176,35 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
         let label = |m: WbMode| match m {
             WbMode::AsShot => "As shot",
             WbMode::Auto => "Auto",
-            WbMode::Custom => "Custom",
-            WbMode::Daylight => "Daylight D55",
+            WbMode::Daylight => "Daylight",
             WbMode::Tungsten => "Tungsten",
-            WbMode::D50 => "Daylight D50",
-            WbMode::D65 => "Daylight D65",
-            WbMode::D75 => "Daylight D75",
+            WbMode::Fluorescent => "Fluorescent",
+            WbMode::LedWarm => "Warm white LED",
+            WbMode::LedCool => "Cool white LED",
+            WbMode::Sodium => "Sodium lamp",
+            // D50, D65 and D75 are turned into Custom when a sidecar is read.
+            WbMode::Custom | WbMode::D50 | WbMode::D65 | WbMode::D75 => "Custom",
         };
         let tip = |m: WbMode| match m {
             WbMode::AsShot => "As set in the camera",
             WbMode::Auto => "Estimated from the photo",
             WbMode::Daylight => "CIE illuminant D55: daylight, 5503 K",
-            WbMode::Tungsten => "CIE standard illuminant A: incandescent light, 2856 K",
-            WbMode::D50 => "CIE illuminant D50: daylight, 5003 K",
-            WbMode::D65 => "CIE standard illuminant D65: average daylight, 6504 K",
-            WbMode::D75 => "CIE illuminant D75: north sky daylight, 7504 K",
-            WbMode::Custom => "",
+            WbMode::Tungsten => "CIE illuminant A: incandescent and halogen bulbs, 2856 K",
+            WbMode::Fluorescent => "CIE illuminant FL11: tri-band fluorescent tubes and bulbs, 4000 K",
+            WbMode::LedWarm => "CIE illuminant LED-B2: white LED, 2998 K",
+            WbMode::LedCool => "CIE illuminant LED-B3: white LED, 4103 K",
+            WbMode::Sodium => "CIE illuminant HP1: high-pressure sodium street lights, 1959 K",
+            _ => "",
         };
         widgets::column_label(ui, "White balance", egui::FontId::proportional(12.5), theme::TEXT, 0.0);
-        let combo = egui::ComboBox::from_id_salt("wb").width(110.0).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
-            // Custom is where the sliders and the eyedropper lead, not a choice.
-            for m in [WbMode::AsShot, WbMode::Auto, WbMode::Tungsten, WbMode::D50, WbMode::Daylight, WbMode::D65, WbMode::D75] {
+        // Custom is where the sliders and the eyedropper lead, not a choice.
+        let modes = [WbMode::AsShot, WbMode::Auto, WbMode::Daylight, WbMode::Tungsten, WbMode::Fluorescent, WbMode::LedWarm, WbMode::LedCool, WbMode::Sodium];
+        // As wide as the longest choice, so none is cut.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let longest = modes.iter().map(|&m| widgets::text_w(ui, label(m), font.clone())).fold(0.0, f32::max);
+        let w = longest + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + ui.spacing().icon_spacing + 4.0;
+        let combo = egui::ComboBox::from_id_salt("wb").width(w).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
+            for m in modes {
                 let r = ui.selectable_value(&mut b.wb_mode, m, label(m)).on_hover_text(tip(m));
                 widgets::mark(ui, &format!("item:{}", label(m)), r.rect);
             }
@@ -224,7 +232,9 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
     let (t0, ti0) = (t0.round(), ti0.round());
     let (mut t, mut tint) = (t0, ti0);
     // Double-clicking a label goes back to the as-shot white balance.
-    let r1 = Slider::new("Temperature", &mut t, 2000.0..=50000.0, t0).logarithmic().suffix(" K").show(ui);
+    // From 1900 K: the sodium lamp (1959 K) is shown without being clamped, which
+    // would switch to Custom.
+    let r1 = Slider::new("Temperature", &mut t, 1900.0..=50000.0, t0).logarithmic().suffix(" K").show(ui);
     let r2 = Slider::new("Tint", &mut tint, -150.0..=150.0, ti0).show(ui);
     if r1.reset || r2.reset {
         app.settings.basic.wb_mode = WbMode::AsShot;
@@ -395,28 +405,31 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
     let o = &mut app.settings.optics;
     if let Some(src) = &src {
         let cam = crate::lens::find_camera(&src.meta.make, &src.meta.model);
-        let mut current = match (&lens_name, cam) {
+        let auto = o.lens_override.is_empty();
+        // What Auto found: the matched profile, or why there is none.
+        let detected = match (&lens_name, cam) {
             (Some(l), _) => l.clone(),
             (None, None) => format!("{} {}: not in the lens database", src.meta.make, src.meta.model),
+            (None, Some(_)) if !src.meta.lens.trim().is_empty() => format!("{}: no lens profile", src.meta.lens.trim()),
             (None, Some(_)) => "No lens profile".into(),
         };
-        // The panel is as wide as its widest row: a name much longer than the slider
-        // rows is shortened (the full one is in the tooltip) rather than widening it.
+        let current = if auto { "Auto".to_string() } else { lens_name.clone().unwrap_or_else(|| o.lens_override.clone()) };
+        let tip = format!("{}\n{tip}", if auto { &detected } else { &current });
+        // A fixed width, as long as a slider row: a long name never widens the panel;
+        // its end fades out and the tooltip has it whole.
+        let label_w = 40.0;
+        let gap = ui.spacing().item_spacing.x;
+        let w = widgets::slider_row_w(ui) - label_w - gap;
         let font = egui::TextStyle::Button.resolve(ui.style());
-        let extra = 40.0 + 2.0 * ui.spacing().item_spacing.x + ui.spacing().icon_width + 2.0 * ui.spacing().button_padding.x + 8.0;
-        if widgets::text_w(ui, &current, font.clone()) + extra > widgets::slider_row_w(ui) * 1.1 {
-            current = short_lens_name(&current, &src.meta.make);
-        }
-        let tip = format!("{}\n{tip}", lens_name.as_deref().unwrap_or(&current));
-        widgets::need(ui, widgets::text_w(ui, &current, font) + extra);
         ui.horizontal(|ui| {
-            ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Lens").color(theme::TEXT)));
+            ui.add_sized([label_w, 18.0], egui::Label::new(RichText::new("Lens").color(theme::TEXT)));
             let r = egui::ComboBox::from_id_salt("lens")
-                .width(ui.available_width())
+                .width(w)
                 .height(320.0)
-                .selected_text(&current)
+                .selected_text(" ")
                 .show_ui(ui, |ui| {
-                    if ui.selectable_label(o.lens_override.is_empty(), "Automatic (from EXIF)").clicked() {
+                    let r = ui.selectable_label(auto, "Auto").on_hover_text("The lens recorded in the photo's EXIF");
+                    if r.clicked() {
                         o.lens_override.clear();
                     }
                     for (_, l) in crate::lens::lens_candidates(&src.meta, cam).into_iter().take(40) {
@@ -426,10 +439,26 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
                         }
                     }
                 })
-                .response
-                .on_hover_text(&tip);
+                .response;
+            // The text, painted over the menu button up to its arrow.
+            let pad = ui.spacing().button_padding.x;
+            let text_r = Rect::from_min_max(
+                egui::pos2(r.rect.left() + pad, r.rect.top()),
+                egui::pos2(r.rect.right() - pad - ui.spacing().icon_width - gap, r.rect.bottom()),
+            );
+            widgets::faded_text(ui, text_r, &current, font.clone(), ui.visuals().widgets.inactive.text_color(), 24.0);
             widgets::mark_text(ui, "combo:lens", r.rect, &current);
+            r.on_hover_text(&tip);
         });
+        if auto {
+            // The detected lens, under the menu, in grey.
+            let h = ui.text_style_height(&egui::TextStyle::Small) + 2.0;
+            let (row, resp) = ui.allocate_exact_size(Vec2::new(label_w + gap + w, h), Sense::hover());
+            let r = Rect::from_min_max(egui::pos2(row.left() + label_w + gap + ui.spacing().button_padding.x, row.top()), row.right_bottom());
+            widgets::faded_text(ui, r, &detected, egui::FontId::proportional(11.0), theme::TEXT_WEAK, 24.0);
+            resp.on_hover_text(&tip);
+            widgets::mark_text(ui, "lens:detected", r, &detected);
+        }
     }
     let r = ui.checkbox(&mut o.enable_profile, "Lens corrections").on_hover_text("Distortion and vignetting from the lens profile");
     widgets::need_to(ui, r.rect.right());
@@ -437,48 +466,6 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
     let r = ui.checkbox(&mut o.remove_ca, "Remove chromatic aberration").on_hover_text("Color fringes along high-contrast edges, from the lens profile");
     widgets::need_to(ui, r.rect.right());
     widgets::mark(ui, "check:Remove chromatic aberration", r.rect);
-}
-
-/// A shorter lens name: without the maker (when it is the camera's), bracketed codes,
-/// and a repeated brand ("Nikon AF-S Nikkor 50mm f/1.8G" → "AF-S 50mm f/1.8G").
-fn short_lens_name(name: &str, camera_make: &str) -> String {
-    let mut out = String::new();
-    let mut depth = 0;
-    for c in name.chars() {
-        match c {
-            '(' | '[' => depth += 1,
-            ')' | ']' => depth -= 1,
-            _ if depth == 0 => out.push(c),
-            _ => {}
-        }
-    }
-    let make = camera_make.split_whitespace().next().unwrap_or("").to_lowercase();
-    let brands = ["nikon", "nikkor", "canon", "sony", "fujifilm", "fujinon", "olympus", "panasonic", "lumix", "pentax", "leica", "zeiss"];
-    let words: Vec<&str> = out.split_whitespace().collect();
-    let kept: Vec<&str> = words
-        .iter()
-        .enumerate()
-        .filter(|(i, w)| {
-            let lw = w.to_lowercase();
-            // Drop the maker at the start and brand names after it; keep a lone brand.
-            !(words.len() > 2 && ((*i == 0 && (lw == make || brands.contains(&lw.as_str()))) || (*i > 0 && brands.contains(&lw.as_str()))))
-        })
-        .map(|(_, w)| *w)
-        .collect();
-    let s = kept.join(" ");
-    if s.is_empty() { name.to_string() } else { s }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::short_lens_name;
-
-    #[test]
-    fn short_lens_names() {
-        assert_eq!(short_lens_name("Nikon AF-S Nikkor 50mm f/1.8G", "NIKON CORPORATION"), "AF-S 50mm f/1.8G");
-        assert_eq!(short_lens_name("Tamron SP 35mm f/1.8 Di VC USD (F012)", "NIKON"), "Tamron SP 35mm f/1.8 Di VC USD");
-        assert_eq!(short_lens_name("Canon EF 50mm f/1.8 STM", "Canon"), "EF 50mm f/1.8 STM");
-    }
 }
 
 fn vignette_grain(app: &mut LjosApp, ui: &mut egui::Ui) {

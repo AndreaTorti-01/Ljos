@@ -93,19 +93,19 @@ each frame: name, x, y, w, h in physical pixels, and its text. `widgets::mark` a
 | `slider:<label>`, `value:<label>` | slider track and its number box (text = value) |
 | `preset:<label>` | Reset, Auto, Gold 200 |
 | `combo:white balance`, `item:<label>` | combo, and its items while it is open |
-| `combo:lens`, `check:<label>` | lens combo, checkboxes |
+| `combo:lens`, `lens:detected`, `check:<label>` | lens menu (text = what it shows), the grey detected-lens line under Auto, checkboxes |
 | `lock` | film lock rule (text = `closed` or `open`) |
 | `button:<tooltip's first words>` | icon buttons, e.g. `button:Crop` |
-| `button:Add a radial mask`, `button:Export` | open the mask and export panels |
-| `button:Back to the controls` | closes either of them |
+| `button:Add a radial mask`, `button:Export` | open the mask panel and the export window |
+| `button:Back to the controls` | closes the mask panel |
+| `dialog:export`, `format:<JPEG, TIFF 16, PNG 16>`, `button:All`, `button:Export and move`, `button:Close` | export window and its controls |
 | `panel`, `canvas`, `filmstrip` | areas |
 | `monitor` | monitor profile indicator (text = what it shows) |
 | `render` | `busy` or `idle` |
 
 The panel scrolls, so only its visible rows are in the map. `click`, `drag`, `type` and
 `hover` scroll to a name that isn't on screen; `scroll top` and `scroll bottom` jump to
-the ends. A repeated name gets ` #2`, ` #3`. The export panel's controls have no marks
-yet: add them with `widgets::mark` when a check needs them.
+the ends. A repeated name gets ` #2`, ` #3`.
 
 Other commands: `hover <x> <y>` for unmarked spots, and `edge filmstrip <d>`, which
 drags the filmstrip's inner edge by `d` px (positive grows it).

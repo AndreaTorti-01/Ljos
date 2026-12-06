@@ -82,6 +82,14 @@ pub const D75_XY: [f64; 2] = [0.29902, 0.31485];
 pub const D55_XY: [f64; 2] = [0.33242, 0.34743];
 /// CIE standard illuminant A (Planckian, 2856 K).
 pub const A_XY: [f64; 2] = [0.44757, 0.40745];
+/// CIE FL11, tri-band fluorescent, 4000 K (CIE 15:2004, 2° observer).
+pub const FL11_XY: [f64; 2] = [0.38052, 0.37713];
+/// CIE LED-B2, phosphor-converted blue LED, 2998 K (CIE 15:2018, 2° observer).
+pub const LED_B2_XY: [f64; 2] = [0.4357, 0.4012];
+/// CIE LED-B3, phosphor-converted blue LED, 4103 K (CIE 15:2018, 2° observer).
+pub const LED_B3_XY: [f64; 2] = [0.3756, 0.3723];
+/// CIE HP1, standard high-pressure sodium lamp, 1959 K (CIE 15:2018, 2° observer).
+pub const HP1_XY: [f64; 2] = [0.5330, 0.4150];
 
 pub fn xy_to_xyz(xy: [f64; 2]) -> Vec3 {
     let y = xy[1].max(1e-6);

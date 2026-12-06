@@ -952,7 +952,7 @@ impl LjosApp {
         }
     }
 
-    fn export_panel(&mut self, ui: &mut egui::Ui) {
+    fn export_window(&mut self, ctx: &egui::Context) {
         let film_lut = self.film_lut();
         let cur = export_ui::Current {
             path: self.current_path(),
@@ -961,8 +961,9 @@ impl LjosApp {
             lens: self.lens.clone(),
             film: film_lut,
             all: self.photo_paths(false),
+            rejected: self.photos.iter().filter(|p| p.rejected).count(),
         };
-        self.export.panel(ui, &mut self.prefs, cur);
+        self.export.window(ctx, &mut self.prefs, cur);
     }
 
     fn toast(&mut self, ui: &egui::Ui, rect: Rect) {
@@ -993,7 +994,10 @@ impl eframe::App for LjosApp {
         if let Some(msg) = self.export.poll() {
             self.set_status(msg);
         }
-        self.handle_keys(&ctx);
+        // The export dialog is modal: no shortcuts behind it.
+        if !self.export.is_open() {
+            self.handle_keys(&ctx);
+        }
         let before = self.settings.clone();
         let jumps = self.jumps;
         self.preset_applied = false;
@@ -1030,7 +1034,7 @@ impl eframe::App for LjosApp {
         }
         let film = self.settings.film != FilmProfile::None;
         let mut frame_panel = egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(10, 6));
-        let editing = !self.export.is_open() && self.selected_mask.is_none();
+        let editing = self.selected_mask.is_none();
         if film && editing {
             frame_panel = frame_panel.fill(theme::FILM_PANEL);
         }
@@ -1048,9 +1052,7 @@ impl eframe::App for LjosApp {
                     .show(ui, |ui| {
                         widgets::fit_begin(ui);
                         widgets::mark(ui, "panel", ui.clip_rect());
-                        if self.export.is_open() {
-                            self.export_panel(ui);
-                        } else if self.selected_mask.is_some() {
+                        if self.selected_mask.is_some() {
                             panels::mask_panel(self, ui);
                         } else {
                             panels::edit_panels(self, ui);
@@ -1074,11 +1076,17 @@ impl eframe::App for LjosApp {
             self.canvas(ui, frame);
             self.toast(ui, rect);
         });
+        if has {
+            self.export_window(&ctx);
+        }
         self.export.idle();
-        if let Some((paths, replace)) = self.export.take_request() {
+        if let Some(r) = self.export.take_request() {
             self.save_now();
+            if r.move_rejected {
+                self.move_rejected();
+            }
             let film = self.film.get_or_insert_with(crate::film::gold200).clone();
-            self.export.start(paths, replace, &self.prefs.export, film, &ctx);
+            self.export.start(r.paths, r.replace, &self.prefs.export, film, &ctx);
         }
 
         // A photo switch, undo, redo or paste replaced the settings: not an edit.
