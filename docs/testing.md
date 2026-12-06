@@ -71,7 +71,7 @@ tools/ui.sh start -d 97 $S/raws                         # Xvfb :97, waits for th
 export UI_DISPLAY=97                                     # every later command reads it
 tools/ui.sh map slider:                                  # what is on screen: name, x y w h, text
 tools/ui.sh drag Exposure 64                             # 64 steps = +0.10 EV
-tools/ui.sh value value:Exposure                         # "+0.10"
+tools/ui.sh value Exposure                               # "+0.10" (finds value:Exposure)
 tools/ui.sh type Contrast -20
 tools/ui.sh click "preset:Gold 200"
 tools/ui.sh find lock; tools/ui.sh click lock; tools/ui.sh value lock   # "open"
@@ -81,7 +81,12 @@ tools/ui.sh stop
 ```
 
 `tools/ui.sh` with no arguments prints every command. `start` takes `-z 1.25` (interface
-zoom), `-s 1.5` (`WINIT_X11_SCALE_FACTOR`) and `-g 1000x700` (window size).
+zoom), `-s 1.5` (`WINIT_X11_SCALE_FACTOR`), `-g 1000x700` (window size) and `-Q`.
+
+The preview stays at quick quality unless `-Q` is given (`LJOS_FAST_PREVIEW=1`): the
+full-quality refinement takes 10–20 s per edit on lavapipe, and every command waits
+for it. Use `-Q` only when the check is about the rendered photo (noise, grain,
+sharpness at fit); layout, menus, dialogs and values don't need it.
 
 ### Widget names
 
@@ -113,9 +118,10 @@ drags the filmstrip's inner edge by `d` px (positive grows it).
 ### Pitfalls the script handles
 
 - **Slow frames.** Lavapipe holds a frame for seconds during a full-quality tile, so a
-  press and release can land in one frame and do nothing. Every command waits for
-  `render idle` before and after. A Gold 200 full-quality render can take a minute, so
-  run long flows with a generous timeout or in the background.
+  press and release can land in one frame and do nothing (a combo that won't open).
+  Every command waits for `render idle` before and after. With `-Q`, a Gold 200
+  full-quality render can take a minute, so run long flows with a generous timeout or
+  in the background.
 - **Lost raw motion.** Xvfb drops raw mouse motion, which slider drags use. `start` sets
   `LJOS_POINTER_DRAG=1`, so drags count pointer motion instead.
 - **Window search.** `xdotool search --name "Ljós"` fails on the non-ASCII letter; the
@@ -124,22 +130,42 @@ drags the filmstrip's inner edge by `d` px (positive grows it).
 - **Shared displays.** Two sessions on one display steal each other's windows. Each
   display gets its own `/tmp/ljos-ui-<display>/` with its config (preferences), a copy of
   the binary (a rebuild doesn't change a running session), `log.txt` and `map.tsv`.
-- **Missing packages.** A fresh container may need
-  `apt-get install mesa-vulkan-drivers xvfb xdotool imagemagick x11-utils libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2`
-  (`x11-utils` has `xdpyinfo`).
+- **Missing packages.** `start` installs them on first use in a fresh container
+  (`mesa-vulkan-drivers xvfb xdotool imagemagick x11-utils libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2`;
+  without `libxkbcommon-x11-0` Ljós panics at start). A failed start prints the log's
+  last lines.
 
 ### Other notes
 
 - The window is 1500×950 on a 1600×1000 screen. Look at shots downscaled and crop for
   detail, or pass a mark name to `shot`.
-- The quick render appears first and the full-quality one replaces it. `shot` waits for
-  `idle`, so the shot shows the final render.
+- With `-Q`, the quick render appears first and the full-quality one replaces it.
+  `shot` waits for `idle`, so the shot shows the final render.
 - Alt views: `UI_NOWAIT=1` and raw `xdotool keydown alt`, wait, `shot`, `keyup alt`.
 - Only the lavapipe "software rasterizer" warning is expected in `log.txt`.
 - Sidecars in the photo folder keep the look across restarts: click `preset:Reset` or
   delete the `.xmp2` files before a check that needs a clean photo.
-- Panel fit check, required for UI changes: shoot `panel` with `-z 1` and `-z 1.25` and
-  with `-s 1.5`, in normal and Gold 200 mode, and the mask and export panels.
+- Panel fit check, required for UI changes: shoot the changed panel or window at
+  `-z 1`, then once more at `-z 1.25 -s 1.5` together (the widest case, and
+  fractional). Gold 200 mode only if the change touches the film panel.
+
+### Keeping a run short
+
+A run of five flows (session 7) took 11 minutes and 72 tool calls. Most of it went on
+retries and waits that are now gone or avoidable:
+
+- One `start` for the whole run: copy enough photos for every flow into one folder
+  and put flows that move or delete files (reject, export and move) last.
+- Values the code computes (white balance temperatures, slider math, crop math) belong
+  in unit tests, not GUI reads. The GUI check reads one value to see the wiring.
+- Check a behaviour once: one click per format button, one Esc and one X close, one
+  click outside a modal. Repeating them tests egui, not Ljós.
+- One photo per layout check, unless the flow depends on the photo (a lens with or
+  without a profile, a portrait orientation).
+- Shoot marks (`shot f.png <mark>`), not the whole window. Full shots only for
+  placement (a centered dialog).
+- A widget a flow needs that has no mark gets one (`widgets::mark`) before the run,
+  not coordinates read off a screenshot.
 
 If a check still needs repeated tries, fix `tools/ui.sh` or this section rather than
 leaving the workaround in a report.
@@ -154,8 +180,9 @@ agent. Paste it this brief, then the flows:
 > `export UI_DISPLAY=<N>`); another session may be on other displays. Copy the samples
 > into your own folder first. Check values with `ui.sh value`, not only by eye. Look at
 > screenshots cropped to a mark. If a command fails, read `/tmp/ljos-ui-<N>/log.txt` and
-> `ui.sh map` before retrying. Report a PASS/FAIL table with screenshot paths, then bugs
-> ordered by severity, then any trouble with `tools/ui.sh` itself.
+> `ui.sh map` before retrying. Follow "Keeping a run short". Note `date +%T` at the start
+> and end of each flow. Report a PASS/FAIL table with screenshot paths and each flow's
+> minutes, then bugs ordered by severity, then any trouble with `tools/ui.sh` itself.
 
 Earlier briefs covered:
 

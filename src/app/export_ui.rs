@@ -210,12 +210,16 @@ impl ExportUi {
             ui.label(RichText::new("Long edge").color(theme::TEXT_WEAK));
             ui.horizontal(|ui| {
                 let mut full = e.long_edge == 0;
-                if ui.checkbox(&mut full, "Full size").changed() {
+                let r = ui.checkbox(&mut full, "Full size");
+                super::widgets::mark(ui, "check:Full size", r.rect);
+                if r.changed() {
                     e.long_edge = if full { 0 } else { 2048 };
                     changed = true;
                 }
                 if !full {
-                    changed |= ui.add(egui::DragValue::new(&mut e.long_edge).range(64..=20000).suffix(" px")).changed();
+                    let r = ui.add(egui::DragValue::new(&mut e.long_edge).range(64..=20000).suffix(" px"));
+                    super::widgets::mark_text(ui, "value:Long edge", r.rect, &e.long_edge.to_string());
+                    changed |= r.changed();
                 }
             });
             ui.end_row();

@@ -7,8 +7,11 @@
 #
 #   tools/ui.sh start [opts] <photos or folder>   opts: -d 97 (display) -z 1.25 (interface
 #                                                 zoom) -s 1.5 (scale factor) -g 1500x950
-#   tools/ui.sh map [pattern]          names, rectangles (x y w h, px) and values (waits for idle)
-#   tools/ui.sh value <name>           text of a mark (slider value, selected item, lock)
+#                                                 -Q (full-quality preview; default quick)
+#                                     Installs missing packages (apt) on first use.
+#   tools/ui.sh map [regex]            names, rectangles (x y w h, px) and values (waits for idle)
+#   tools/ui.sh value <name>           text of a mark (slider value, selected item, lock);
+#                                     "Exposure" finds "value:Exposure"
 #   tools/ui.sh click <name>|<x> <y>   left click (waits for the frame)
 #   tools/ui.sh rclick <name>          right click
 #   tools/ui.sh drag <slider label> <counts>   relative slider drag, one count per step
@@ -38,9 +41,9 @@ D="${UI_DISPLAY:-97}"
 cmd="${1:-}"
 if [ "$cmd" = start ]; then
     shift
-    zoom=1.0; scale=""; geom=""
-    while getopts "d:z:s:g:" o; do
-        case $o in d) D=$OPTARG ;; z) zoom=$OPTARG ;; s) scale=$OPTARG ;; g) geom=$OPTARG ;; *) exit 2 ;; esac
+    zoom=1.0; scale=""; geom=""; fast=1
+    while getopts "d:z:s:g:Q" o; do
+        case $o in d) D=$OPTARG ;; z) zoom=$OPTARG ;; s) scale=$OPTARG ;; g) geom=$OPTARG ;; Q) fast=0 ;; *) exit 2 ;; esac
     done
     shift $((OPTIND - 1))
 fi
@@ -86,6 +89,14 @@ focus() { local w; w=$(win); [ -n "$w" ] && xdotool windowfocus "$w" 2>/dev/null
 case "$cmd" in
 start)
     [ $# -ge 1 ] || die "start: give photos or a folder"
+    # A fresh container has none of these (docs/testing.md, "Headless GUI").
+    if ! command -v Xvfb >/dev/null || ! command -v xdotool >/dev/null || ! command -v xdpyinfo >/dev/null \
+        || ! command -v convert >/dev/null || ! ldconfig -p | grep -q libxkbcommon-x11; then
+        echo "ui.sh: installing the packages Xvfb and Ljós need (once per container)" >&2
+        { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq mesa-vulkan-drivers xvfb xdotool \
+            imagemagick x11-utils libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2; } >/dev/null 2>&1 \
+            || die "apt-get install failed; see docs/testing.md"
+    fi
     mkdir -p "$DIR/config/ljos"
     pkill -f "ljos-ui-$D/ljos" 2>/dev/null; sleep 0.3
     if ! pgrep -f "Xvfb :$D " >/dev/null; then
@@ -99,20 +110,23 @@ start)
     cp "$here/target/release/ljos" "$DIR/ljos"
     rm -f "$MAP"
     env XDG_CONFIG_HOME="$DIR/config" LJOS_UI_DUMP="$MAP" LJOS_POINTER_DRAG=1 RUST_LOG=${UI_LOG:-warn} \
-        ${scale:+WINIT_X11_SCALE_FACTOR=$scale} "$DIR/ljos" "$@" > "$DIR/log.txt" 2>&1 &
+        LJOS_FAST_PREVIEW=$fast ${scale:+WINIT_X11_SCALE_FACTOR=$scale} "$DIR/ljos" "$@" > "$DIR/log.txt" 2>&1 &
     for _ in $(seq 1 60); do [ -n "$(win)" ] && break; sleep 0.5; done
-    [ -n "$(win)" ] || die "no window; see $DIR/log.txt"
+    [ -n "$(win)" ] || { tail -5 "$DIR/log.txt" >&2; die "no window; see $DIR/log.txt"; }
     focus
     [ -n "$geom" ] && xdotool windowsize "$(win)" "${geom%x*}" "${geom#*x}"
     # Ready when the photo is decoded (the crop tool appears), then the first render
     # settles.
     for _ in $(seq 1 120); do grep -q "^button:Crop" "$MAP" 2>/dev/null && break; sleep 0.5; done
-    grep -q "^button:Crop" "$MAP" 2>/dev/null || die "the photo never loaded; see $DIR/log.txt"
+    grep -q "^button:Crop" "$MAP" 2>/dev/null || { tail -5 "$DIR/log.txt" >&2; die "the photo never loaded; see $DIR/log.txt"; }
     idle
     echo "display :$D  log $DIR/log.txt  map $MAP"
     ;;
-map) [ -f "$MAP" ] || die "no map"; idle; sleep 0.3; if [ $# -ge 2 ]; then grep -i -- "$2" "$MAP"; else cat "$MAP"; fi ;;
-value) [ -f "$MAP" ] || die "no map"; awk -F'\t' -v n="$2" '$1==n {print $6; exit}' "$MAP" ;;
+map) [ -f "$MAP" ] || die "no map"; idle; sleep 0.3; if [ $# -ge 2 ]; then grep -iE -- "$2" "$MAP"; else cat "$MAP"; fi ;;
+value)
+    [ -f "$MAP" ] || die "no map"
+    awk -F'\t' -v n="$2" -v m="value:$2" '$1==n {print $6; f=1; exit} $1==m && !g {v=$6; g=1} END {if (!f && g) print v}' "$MAP"
+    ;;
 click | rclick)
     b=1; [ "$1" = rclick ] && b=3
     if [ $# -ge 3 ]; then xy="$2 $3"; else xy=$(need "$2") || exit 1; fi

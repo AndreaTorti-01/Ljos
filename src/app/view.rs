@@ -471,6 +471,7 @@ impl LjosApp {
         } else if self.view.quick.is_none() && let Some((dps, rect)) = self.view.detail.as_ref().map(|d| (d.ps, d.rect))
             && self.view.detail.as_ref().is_some_and(|d| d.quality == Quality::Fast)
             && !interacting
+            && !fast_preview()
             && self.view.job.as_ref().is_none_or(|(j, _, k)| *k != key || j.rect != rect || (j.opts.scale - dps).abs() > 1e-6)
         {
             // Settled: refine to full quality in the background, one tile per frame.
@@ -527,7 +528,7 @@ impl LjosApp {
             || v.quick.is_some()
             || v.job.is_some()
             || v.hist_job.is_some()
-            || v.detail.as_ref().is_some_and(|d| d.quality == Quality::Fast)
+            || (v.detail.as_ref().is_some_and(|d| d.quality == Quality::Fast) && !fast_preview())
             || self.last_edit.elapsed() < Duration::from_millis(300)
     }
 
@@ -1016,4 +1017,12 @@ mod tests {
         let r = px_rect(Rect::from_min_max(Pos2::new(-0.1, 0.2), Pos2::new(0.5, 1.3)), 1000, 500, 10.0);
         assert_eq!(r, [0, 90, 510, 410]);
     }
+}
+
+/// `LJOS_FAST_PREVIEW=1` (headless UI tests): the preview stays at quick quality, with
+/// no full-quality refinement. On lavapipe that refinement takes seconds per edit and
+/// holds frames, and layout checks don't need it.
+fn fast_preview() -> bool {
+    static F: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *F.get_or_init(|| std::env::var_os("LJOS_FAST_PREVIEW").is_some_and(|v| v == "1"))
 }

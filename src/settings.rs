@@ -391,6 +391,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn light_sources_have_their_cie_temperatures() {
+        // Nominal CCTs from CIE 15; Robertson's method lands within a few kelvin.
+        for (m, cct) in [
+            (WbMode::Daylight, 5503.0),
+            (WbMode::Tungsten, 2856.0),
+            (WbMode::Fluorescent, 4000.0),
+            (WbMode::LedWarm, 2998.0),
+            (WbMode::LedCool, 4103.0),
+            (WbMode::Sodium, 1959.0),
+        ] {
+            let (t, tint) = crate::color::xy_to_temp_tint(m.illuminant_xy().unwrap());
+            assert!((t - cct).abs() < 20.0, "{m:?}: {t} K, expected {cct}");
+            assert!(t >= 1900.0 && tint.abs() < 30.0, "{m:?}: {t} K, tint {tint}");
+        }
+    }
+
+    #[test]
     fn old_daylight_modes_become_custom() {
         let mut b = Basic { wb_mode: WbMode::D65, ..Default::default() };
         b.upgrade();

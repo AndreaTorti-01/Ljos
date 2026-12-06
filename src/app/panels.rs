@@ -203,7 +203,8 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
         let font = egui::TextStyle::Button.resolve(ui.style());
         let longest = modes.iter().map(|&m| widgets::text_w(ui, label(m), font.clone())).fold(0.0, f32::max);
         let w = longest + 2.0 * ui.spacing().button_padding.x + ui.spacing().icon_width + ui.spacing().icon_spacing + 4.0;
-        let combo = egui::ComboBox::from_id_salt("wb").width(w).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
+        // Tall enough for every choice: none is cut or scrolled.
+        let combo = egui::ComboBox::from_id_salt("wb").width(w).height(f32::INFINITY).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
             for m in modes {
                 let r = ui.selectable_value(&mut b.wb_mode, m, label(m)).on_hover_text(tip(m));
                 widgets::mark(ui, &format!("item:{}", label(m)), r.rect);
@@ -429,12 +430,15 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
                 .selected_text(" ")
                 .show_ui(ui, |ui| {
                     let r = ui.selectable_label(auto, "Auto").on_hover_text("The lens recorded in the photo's EXIF");
+                    widgets::mark(ui, "item:Auto", r.rect);
                     if r.clicked() {
                         o.lens_override.clear();
                     }
                     for (_, l) in crate::lens::lens_candidates(&src.meta, cam).into_iter().take(40) {
                         let name = l.display_name();
-                        if ui.selectable_label(o.lens_override == l.model, &name).clicked() {
+                        let r = ui.selectable_label(o.lens_override == l.model, &name);
+                        widgets::mark(ui, &format!("item:{name}"), r.rect);
+                        if r.clicked() {
                             o.lens_override = l.model.clone();
                         }
                     }
