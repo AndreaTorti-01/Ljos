@@ -152,7 +152,7 @@ scroll)
     n=$2; case $n in top) n=-80 ;; bottom) n=80 ;; esac
     b=5; [ "$n" -lt 0 ] && { b=4; n=$((-n)); }
     idle; focus; xdotool mousemove $xy
-    for _ in $(seq 1 "$n"); do xdotool click $b; sleep 0.08; done
+    xdotool click --repeat "$n" --delay 15 $b
     pause; idle
     ;;
 find)
