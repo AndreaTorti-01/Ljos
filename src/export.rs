@@ -284,15 +284,22 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Picks a non-existing output path for a raw file.
-pub fn output_path(raw: &Path, o: &ExportOptions) -> PathBuf {
+/// The output path of a raw file before any renaming: `<folder>/<stem>.<ext>`.
+pub fn natural_path(raw: &Path, o: &ExportOptions) -> PathBuf {
     let dir = if o.folder.as_os_str().is_empty() {
         raw.parent().map(Path::to_path_buf).unwrap_or_default()
     } else {
         o.folder.clone()
     };
     let stem = raw.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
-    let mut p = dir.join(format!("{stem}.{}", o.format.extension()));
+    dir.join(format!("{stem}.{}", o.format.extension()))
+}
+
+/// Picks a non-existing output path for a raw file.
+pub fn output_path(raw: &Path, o: &ExportOptions) -> PathBuf {
+    let mut p = natural_path(raw, o);
+    let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
+    let stem = raw.file_stem().and_then(|s| s.to_str()).unwrap_or("export");
     let mut i = 1;
     while p.exists() {
         p = dir.join(format!("{stem}-{i}.{}", o.format.extension()));
@@ -335,6 +342,19 @@ pub fn save_new(raw: &Path, img: &Image16, o: &ExportOptions, output: &OutputTra
     })();
     let _ = std::fs::remove_file(&tmp);
     result
+}
+
+/// Exports `img` to its natural path (see `natural_path`), replacing a file that is
+/// there: only after the user agreed to it. The new file is complete before it takes
+/// the old one's place.
+pub fn save_replace(raw: &Path, img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<PathBuf> {
+    let data = encode(img, o, output, meta)?;
+    let p = natural_path(raw, o);
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    write_atomic(&p, &data)?;
+    Ok(p)
 }
 
 /// Writes an image in the chosen format with ICC profile and metadata.

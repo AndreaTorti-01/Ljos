@@ -78,7 +78,7 @@ impl<'a> Slider<'a> {
                     })
                     .inner;
                 let mut changed = false;
-                let reset = lab.double_clicked();
+                let mut reset = lab.double_clicked();
                 if reset {
                     *v = default;
                     changed = true;
@@ -88,7 +88,7 @@ impl<'a> Slider<'a> {
                 // Track.
                 let mut resp = ui
                     .scope(|ui| {
-                        let w = (ui.available_width() - 62.0).max(60.0);
+                        let w = (ui.available_width() - 70.0).max(60.0);
                         let s = ui.spacing_mut();
                         s.slider_rail_height = if secondary { 3.0 } else { 5.0 };
                         s.slider_width = w;
@@ -103,9 +103,14 @@ impl<'a> Slider<'a> {
                     })
                     .inner;
                 let track_hover = resp.hovered();
+                if resp.double_clicked() {
+                    *v = default;
+                    reset = true;
+                    changed = true;
+                }
                 // Value box: drag for fine changes, or type a value.
                 let num = ui.add_sized(
-                    [54.0, 18.0],
+                    [62.0, 18.0],
                     egui::DragValue::new(v)
                         .range(range.clone())
                         .fixed_decimals(decimals)
@@ -113,6 +118,7 @@ impl<'a> Slider<'a> {
                         .speed((span / 400.0).max(fine * 0.5)),
                 );
                 let hot = lab_hover || track_hover || num.hovered() || resp.dragged() || num.dragged();
+                let num = num.on_hover_text("Drag or type a value. Double-click the slider or its name to reset.");
                 changed |= num.changed();
                 resp = resp.union(num);
                 if changed {

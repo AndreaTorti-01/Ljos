@@ -60,14 +60,22 @@ fn crs_fields(s: &Settings) -> Vec<(&'static str, String)> {
             match b.wb_mode {
                 WbMode::AsShot => "As Shot",
                 WbMode::Auto => "Auto",
-                WbMode::Custom => "Custom",
+                // Lightroom's own Daylight/Tungsten presets are other values: write
+                // the exact illuminant as a custom white balance.
+                WbMode::Custom | WbMode::Daylight | WbMode::Tungsten => "Custom",
             }
             .into(),
         ),
     ];
-    if b.wb_mode == WbMode::Custom {
-        v.push(("Temperature", f(b.temperature.round())));
-        v.push(("Tint", signed(b.tint.round())));
+    let fixed = match b.wb_mode {
+        WbMode::Custom => Some((b.temperature as f64, b.tint as f64)),
+        WbMode::Daylight => Some(crate::color::xy_to_temp_tint(crate::color::D55_XY)),
+        WbMode::Tungsten => Some(crate::color::xy_to_temp_tint(crate::color::A_XY)),
+        _ => None,
+    };
+    if let Some((t, ti)) = fixed {
+        v.push(("Temperature", f((t as f32).round())));
+        v.push(("Tint", signed((ti as f32).round())));
     }
     v.extend([
         ("Exposure2012", signed(b.exposure)),

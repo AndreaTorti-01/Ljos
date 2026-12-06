@@ -1,5 +1,6 @@
 //! The Ljós desktop application (egui on the same wgpu device as the pipeline).
 
+mod crop_tool;
 mod export_ui;
 mod panels;
 mod theme;
@@ -79,8 +80,20 @@ impl Prefs {
 pub enum Tool {
     None,
     Crop,
+    Straighten,
     WbPicker,
+    HslPicker,
 }
+
+impl Tool {
+    /// The crop and straighten tools show the whole, uncropped photo.
+    pub fn geometric(self) -> bool {
+        matches!(self, Tool::Crop | Tool::Straighten)
+    }
+}
+
+/// Width of the editing panel (fixed; the controls are laid out for it).
+pub const PANEL_W: f32 = 340.0;
 
 struct Loaded {
     path: PathBuf,
@@ -133,13 +146,14 @@ pub struct LjosApp {
     pub prefs: Prefs,
     display: Arc<OutputTransform>,
     display_id: u64,
-    /// Name of the detected monitor profile (None: sRGB assumed).
-    display_name: Option<String>,
     film: Option<Arc<FilmLut>>,
 
     view: view::View,
     pub tool: Tool,
-    angle_base: Option<Geometry>,
+    /// The crop and straighten tool (its view and drag state).
+    crop: crop_tool::CropTool,
+    /// Width of the centered tool group of the top bar (measured the frame before).
+    tools_w: f32,
     /// The current sidecar could not be read: do not overwrite it.
     sidecar_locked: bool,
     pub selected_mask: Option<usize>,
@@ -201,6 +215,10 @@ impl LjosApp {
             },
             None => (OutputTransform::standard(OutputSpace::Srgb), None),
         };
+        match &display_name {
+            Some(n) => log::info!("monitor profile: {n}"),
+            None => log::info!("no monitor profile found: the preview assumes sRGB"),
+        }
         let mut renderer = Renderer::new();
         renderer.tile = renderer.tile.min(1024);
         let mut app = Self {
@@ -225,12 +243,12 @@ impl LjosApp {
             lens_key: (PathBuf::new(), String::from("\u{0}")),
             display: Arc::new(display),
             display_id: 1,
-            display_name,
             prefs,
             film: None,
             view: view::View::default(),
             tool: Tool::None,
-            angle_base: None,
+            tools_w: 0.0,
+            crop: crop_tool::CropTool::new(),
             sidecar_locked: false,
             selected_mask: None,
             selected_hsl: None,
@@ -257,7 +275,9 @@ impl LjosApp {
 
     /// Adds files/folders to the library (replacing it).
     pub fn open(&mut self, inputs: &[PathBuf]) {
-        let paths = library::expand(inputs);
+        // Absolute paths: exports go next to the raw, whatever the working directory.
+        let inputs: Vec<PathBuf> = inputs.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
+        let paths = library::expand(&inputs);
         if paths.is_empty() {
             return;
         }
@@ -315,11 +335,11 @@ impl LjosApp {
         self.selected_mask = None;
         self.selected_hsl = None;
         self.hsl_show = None;
-        self.angle_base = None;
-        if self.tool == Tool::WbPicker {
+        if matches!(self.tool, Tool::WbPicker | Tool::HslPicker) {
             self.tool = Tool::None;
         }
         self.view.reset();
+        self.crop.reset();
         self.thumbs.prioritize(&path);
         // Load the current photo first, then its neighbours.
         let mut want = vec![i];
@@ -397,7 +417,7 @@ impl LjosApp {
         if self.settings == self.hist_base {
             return;
         }
-        let settled = !self.ctx.input(|i| i.pointer.any_down()) && self.last_edit.elapsed() > Duration::from_millis(300);
+        let settled = !self.ctx.input(|i| i.pointer.any_down()) && !self.crop.dragging() && self.last_edit.elapsed() > Duration::from_millis(300);
         if !force && !settled {
             return;
         }
@@ -443,7 +463,6 @@ impl LjosApp {
     fn after_history_jump(&mut self) {
         self.jumps += 1;
         self.last_edit = Instant::now();
-        self.angle_base = None;
         if self.selected_mask.is_some_and(|i| i >= self.settings.masks.len()) {
             self.selected_mask = None;
         }
@@ -595,14 +614,15 @@ impl LjosApp {
             self.paste_settings(t.as_deref());
         }
         let plain = |i: &egui::InputState, k: Key| i.key_pressed(k) && !i.modifiers.command && !i.modifiers.alt;
-        let (left, right, x, z, c, esc) = ctx.input(|i| {
+        let (left, right, x, z, c, st, esc) = ctx.input(|i| {
             (
                 plain(i, Key::ArrowLeft),
                 plain(i, Key::ArrowRight),
                 plain(i, Key::X),
                 plain(i, Key::Z),
                 plain(i, Key::C),
-                i.key_pressed(Key::Escape),
+                plain(i, Key::S),
+                i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter),
             )
         });
         if let Some(i) = self.current {
@@ -619,25 +639,46 @@ impl LjosApp {
         if z {
             self.view.toggle_fit_100(None);
         }
-        if c {
-            self.toggle_crop();
+        if self.current.is_some() && c {
+            self.set_tool(if self.tool == Tool::Crop { Tool::None } else { Tool::Crop });
+        }
+        if self.current.is_some() && st {
+            self.set_tool(if self.tool == Tool::Straighten { Tool::None } else { Tool::Straighten });
         }
         if esc {
-            self.tool = Tool::None;
+            self.set_tool(Tool::None);
         }
     }
 
-    pub fn toggle_crop(&mut self) {
-        self.tool = if self.tool == Tool::Crop { Tool::None } else { Tool::Crop };
-        if self.tool == Tool::Crop {
+    pub fn set_tool(&mut self, t: Tool) {
+        if t.geometric() && !self.tool.geometric() {
             self.view.reset();
+        }
+        if t != self.tool {
+            self.crop.reset();
+        }
+        self.tool = t;
+    }
+
+    /// Selects a mask (its controls replace the editing panel), or none.
+    pub fn select_mask(&mut self, i: Option<usize>) {
+        self.selected_mask = i;
+        if i.is_some() {
+            self.export.close();
+            if self.tool.geometric() {
+                self.tool = Tool::None;
+            }
         }
     }
 
     // ---- Chrome ------------------------------------------------------------------
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_centered(|ui| {
+        let bar = ui.max_rect();
+        let has = self.current.is_some();
+        let row = |l: egui::Layout| egui::UiBuilder::new().max_rect(bar).layout(l);
+        // Left: library, history, clipboard, view.
+        ui.scope_builder(row(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             if let Some(l) = &self.logo {
                 ui.add(egui::Image::new(l).fit_to_exact_size(Vec2::splat(26.0)));
             }
@@ -653,6 +694,9 @@ impl LjosApp {
             {
                 self.open(&f);
             }
+            if !has {
+                return;
+            }
             let n_rej = self.photos.iter().filter(|p| p.rejected).count();
             let tip = format!(
                 "Move {n_rej} rejected photo(s) and their sidecars into the \"{}\" subfolder (nothing is deleted).\nReject with X or right-click.",
@@ -661,7 +705,7 @@ impl LjosApp {
             if ui.add_enabled_ui(n_rej > 0, |ui| widgets::icon_button(ui, ph::TRAY_ARROW_DOWN, &tip)).inner.clicked() {
                 self.move_rejected();
             }
-            ui.add_space(10.0);
+            ui.add_space(6.0);
             ui.separator();
             if ui.add_enabled_ui(self.can_undo(), |ui| widgets::icon_button(ui, ph::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)")).inner.clicked() {
                 self.undo();
@@ -670,12 +714,11 @@ impl LjosApp {
                 self.redo();
             }
             ui.separator();
-            if ui.add_enabled_ui(self.current.is_some(), |ui| widgets::icon_button(ui, ph::COPY, "Copy settings (Ctrl+C)")).inner.clicked() {
+            if widgets::icon_button(ui, ph::COPY, "Copy settings (Ctrl+C)").clicked() {
                 self.copy_settings();
             }
-            let can_paste = self.has_clipboard() && self.current.is_some();
             if ui
-                .add_enabled_ui(can_paste, |ui| widgets::icon_button(ui, ph::CLIPBOARD_TEXT, "Paste settings (Ctrl+V); the crop stays"))
+                .add_enabled_ui(self.has_clipboard(), |ui| widgets::icon_button(ui, ph::CLIPBOARD_TEXT, "Paste settings (Ctrl+V); the crop stays"))
                 .inner
                 .clicked()
             {
@@ -694,31 +737,44 @@ impl LjosApp {
             if self.source().is_some() {
                 ui.label(egui::RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).color(theme::TEXT_WEAK).size(11.5));
             }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(4.0);
+        });
+        // Right: export and interface options.
+        ui.scope_builder(row(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+            ui.add_space(4.0);
+            if has {
                 self.export.button(ui);
                 ui.add_space(8.0);
-                let z = self.prefs.ui_zoom > 1.01;
-                if widgets::icon_toggle(ui, z, ph::TEXT_AA, "Larger interface").clicked() {
-                    self.prefs.ui_zoom = if z { 1.0 } else { 1.25 };
-                    ui.ctx().set_zoom_factor(self.prefs.ui_zoom);
-                    self.prefs.save();
-                }
-                let left = self.prefs.filmstrip_left;
-                let (icon, tip) = if left { (ph::ROWS, "Filmstrip at the bottom") } else { (ph::COLUMNS, "Filmstrip on the left") };
-                if widgets::icon_button(ui, icon, tip).clicked() {
-                    self.prefs.filmstrip_left = !left;
-                    self.scroll_to_current = true;
-                    self.prefs.save();
-                }
-                let mon = match &self.display_name {
-                    Some(n) => format!("Monitor profile: {n}"),
-                    None => "No monitor profile found: the preview assumes sRGB".into(),
-                };
-                ui.label(egui::RichText::new(ph::MONITOR).size(15.0).color(theme::TEXT_WEAK)).on_hover_text(mon);
-            });
+            }
+            let z = self.prefs.ui_zoom > 1.01;
+            if widgets::icon_toggle(ui, z, ph::TEXT_AA, "Larger interface").clicked() {
+                self.prefs.ui_zoom = if z { 1.0 } else { 1.25 };
+                ui.ctx().set_zoom_factor(self.prefs.ui_zoom);
+                self.prefs.save();
+            }
+            let left = self.prefs.filmstrip_left;
+            let (icon, tip) = if left { (ph::ROWS, "Filmstrip at the bottom") } else { (ph::COLUMNS, "Filmstrip on the left") };
+            if has && widgets::icon_button(ui, icon, tip).clicked() {
+                self.prefs.filmstrip_left = !left;
+                self.scroll_to_current = true;
+                self.prefs.save();
+            }
         });
+        // Center: crop and straighten, masks.
+        if has && self.source().is_some() {
+            let r = Rect::from_center_size(bar.center(), Vec2::new(self.tools_w.max(10.0), bar.height()));
+            let w = ui
+                .scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+                    panels::geometry_bar(self, ui);
+                    ui.separator();
+                    panels::mask_bar(self, ui);
+                    ui.min_rect().width()
+                })
+                .inner;
+            if (w - self.tools_w).abs() > 0.5 {
+                self.tools_w = w;
+                ui.ctx().request_discard("top bar width");
+            }
+        }
     }
 
     fn filmstrip(&mut self, ui: &mut egui::Ui, vertical: bool) {
@@ -732,6 +788,15 @@ impl LjosApp {
             let h = ui.available_height() - 6.0;
             (Vec2::new(h * 1.5, h), egui::ScrollArea::horizontal())
         };
+        if !vertical && ui.rect_contains_pointer(ui.max_rect()) {
+            // A vertical wheel scrolls the horizontal strip too.
+            ui.input_mut(|i| {
+                if i.smooth_scroll_delta.x == 0.0 {
+                    i.smooth_scroll_delta.x = i.smooth_scroll_delta.y;
+                    i.smooth_scroll_delta.y = 0.0;
+                }
+            });
+        }
         area.auto_shrink([false, false]).show(ui, |ui| {
             let mut body = |ui: &mut egui::Ui| {
                 for (i, p) in self.photos.iter().enumerate() {
@@ -789,6 +854,19 @@ impl LjosApp {
         }
     }
 
+    fn export_panel(&mut self, ui: &mut egui::Ui) {
+        let film_lut = self.film_lut();
+        let cur = export_ui::Current {
+            path: self.current_path(),
+            settings: &self.settings,
+            src: self.source(),
+            lens: self.lens.clone(),
+            film: film_lut,
+            all: self.photo_paths(false),
+        };
+        self.export.panel(ui, &mut self.prefs, cur);
+    }
+
     fn toast(&mut self, ui: &egui::Ui, rect: Rect) {
         if self.status.is_empty() {
             return;
@@ -823,45 +901,55 @@ impl eframe::App for LjosApp {
         self.preset_applied = false;
 
         egui::Panel::top("top").exact_size(40.0).show(ui, |ui| self.top_bar(ui));
-        if self.prefs.filmstrip_left {
-            egui::Panel::left("filmstrip").resizable(false).exact_size(150.0).show(ui, |ui| self.filmstrip(ui, true));
+        let has = self.current.is_some();
+        if has {
+            if self.prefs.filmstrip_left {
+                egui::Panel::left("filmstrip").resizable(false).exact_size(150.0).show(ui, |ui| self.filmstrip(ui, true));
+            } else {
+                egui::Panel::bottom("filmstrip").resizable(false).exact_size(100.0).show(ui, |ui| self.filmstrip(ui, false));
+            }
         } else {
-            egui::Panel::bottom("filmstrip").resizable(false).exact_size(100.0).show(ui, |ui| self.filmstrip(ui, false));
+            self.export.close();
+        }
+        if self.selected_mask.is_some_and(|i| i >= self.settings.masks.len()) {
+            self.selected_mask = None;
         }
         let film = self.settings.film != FilmProfile::None;
         let mut frame_panel = egui::Frame::side_top_panel(&ctx.global_style()).inner_margin(egui::Margin::symmetric(10, 6));
-        if film {
+        let editing = !self.export.is_open() && self.selected_mask.is_none();
+        if film && editing {
             frame_panel = frame_panel.fill(theme::FILM_PANEL);
         }
-        egui::Panel::right("edit").resizable(true).default_size(330.0).min_size(290.0).frame(frame_panel).show(ui, |ui| {
-            if film {
-                // Faint grain over the warm background: the film look is on.
-                let r = ui.max_rect().expand(10.0);
-                let n = self.grain.resolution_vec2();
-                let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(r.width() / n.x, r.height() / n.y));
-                ui.painter().image(self.grain.id(), r, uv, Color32::WHITE);
-            }
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| panels::edit_panels(self, ui));
-        });
+        if has {
+            egui::Panel::right("edit").resizable(false).exact_size(PANEL_W).frame(frame_panel).show(ui, |ui| {
+                if film && editing {
+                    // Faint grain over the warm background: the film look is on.
+                    let r = ui.max_rect().expand(10.0);
+                    let n = self.grain.resolution_vec2();
+                    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(r.width() / n.x, r.height() / n.y));
+                    ui.painter().image(self.grain.id(), r, uv, Color32::WHITE);
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    if self.export.is_open() {
+                        self.export_panel(ui);
+                    } else if self.selected_mask.is_some() {
+                        panels::mask_panel(self, ui);
+                    } else {
+                        panels::edit_panels(self, ui);
+                    }
+                });
+            });
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
             self.canvas(ui, frame);
             self.toast(ui, rect);
         });
-        let film_lut = self.film_lut();
-        let cur = export_ui::Current {
-            path: self.current_path(),
-            settings: &self.settings,
-            src: self.source(),
-            lens: self.lens.clone(),
-            film: film_lut,
-            all: self.photo_paths(false),
-        };
-        self.export.window(&ctx, &mut self.prefs, cur);
-        if let Some(paths) = self.export.take_request() {
+        self.export.idle();
+        if let Some((paths, replace)) = self.export.take_request() {
             self.save_now();
             let film = self.film.get_or_insert_with(crate::film::gold200).clone();
-            self.export.start(paths, &self.prefs.export, film, &ctx);
+            self.export.start(paths, replace, &self.prefs.export, film, &ctx);
         }
 
         // A photo switch, undo, redo or paste replaced the settings: not an edit.

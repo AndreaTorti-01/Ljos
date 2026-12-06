@@ -1,3 +1,7 @@
+// Windows: a GUI program, so no console window opens with it. The CLI subcommands
+// attach to the console of the terminal they were started from.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -131,9 +135,25 @@ fn apply_sets(s: &Settings, sets: &[String]) -> Result<Settings> {
     Ok(serde_json::from_value(v)?)
 }
 
+/// Windows: output of the CLI goes to the terminal that started it (if any).
+#[cfg(windows)]
+fn attach_console() {
+    // SAFETY: plain Win32 call; failure (no parent console) is harmless.
+    unsafe {
+        windows_sys::Win32::System::Console::AttachConsole(windows_sys::Win32::System::Console::ATTACH_PARENT_PROCESS);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_console() {}
+
 fn main() -> Result<()> {
-    env_logger::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let cli = matches!(args.first().map(String::as_str), Some("settings" | "render" | "-h" | "--help"));
+    if cli {
+        attach_console();
+    }
+    env_logger::init();
     if args.first().map(String::as_str) == Some("settings") {
         // Default settings as JSON: the field names accepted by --set.
         println!("{}", serde_json::to_string_pretty(&Settings::default())?);

@@ -15,10 +15,24 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, Vec2};
 
+use super::crop_tool::CropMode;
 use super::{LjosApp, Tool, theme, widgets};
-use crate::geometry;
 use crate::render::{self, Quality, RenderOpts, Source, Target};
 use crate::settings::{Geometry, MaskShape, Settings, WbMode};
+
+/// Long edge of the render the histogram is computed from.
+const HIST_LONG: f32 = 512.0;
+
+/// The resize cursor for a drag along a screen direction.
+fn resize_cursor(d: Vec2) -> CursorIcon {
+    let a = d.y.atan2(d.x).to_degrees().rem_euclid(180.0);
+    match a {
+        a if !(22.5..157.5).contains(&a) => CursorIcon::ResizeHorizontal,
+        a if a < 67.5 => CursorIcon::ResizeNwSe,
+        a if a < 112.5 => CursorIcon::ResizeVertical,
+        _ => CursorIcon::ResizeNeSw,
+    }
+}
 
 /// What a layer shows (any difference means it must be rendered again).
 #[derive(Clone, PartialEq)]
@@ -81,11 +95,10 @@ impl FrameMap {
 #[derive(Clone, Debug)]
 enum Drag {
     Pan,
-    CropHandle { hx: i32, hy: i32, base: Geometry },
-    CropMove { base: Geometry, start: [f32; 2] },
-    CropRotate { base: Geometry, start_angle: f32 },
     /// Mask handle: index of the mask, which handle, shape at drag start.
     Mask { idx: usize, handle: u8, base: MaskShape, start: [f32; 2] },
+    /// Rectangle of a picker (white balance, HSL), from the press point.
+    Pick { start: Pos2 },
 }
 
 pub struct View {
@@ -103,6 +116,8 @@ pub struct View {
     job: Option<(render::Job, Arc<Source>, ContentKey)>,
     pub hist: Option<Box<[u32; 1024]>>,
     hist_key: Option<ContentKey>,
+    /// Small whole-frame renders for the histogram (own pool: other sizes than the view).
+    hist_renderer: render::Renderer,
     drag: Option<Drag>,
 }
 
@@ -119,6 +134,7 @@ impl Default for View {
             job: None,
             hist: None,
             hist_key: None,
+            hist_renderer: render::Renderer::new(),
             drag: None,
         }
     }
@@ -180,52 +196,18 @@ fn px_rect(u: Rect, zw: u32, zh: u32, pad: f32) -> [u32; 4] {
     [x0.min(zw - 1), y0.min(zh - 1), (x1.max(x0 + 1) - x0).min(zw), (y1.max(y0 + 1) - y0).min(zh)]
 }
 
-/// Dims the area between the outer rectangle and the (convex) crop quad. Both are
-/// merged by angle around the crop center into one triangle fan, so nothing is covered
-/// twice whatever the rotation (separate quads per side overlap once the crop turns).
-fn dim_outside(painter: &egui::Painter, outer: [Pos2; 4], inner: [Pos2; 4], color: Color32) {
-    painter.add(egui::Shape::mesh(dim_mesh(outer, inner, color)));
-}
-
-fn dim_mesh(outer: [Pos2; 4], inner: [Pos2; 4], color: Color32) -> egui::epaint::Mesh {
-    let c = inner.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2()) / 4.0;
-    let ang = |p: Pos2| (p.y - c.y).atan2(p.x - c.x);
-    let mut pts: Vec<(f32, bool, u32)> = Vec::with_capacity(8);
-    for i in 0..4u32 {
-        pts.push((ang(outer[i as usize]), true, i));
-        pts.push((ang(inner[i as usize]), false, 4 + i));
-    }
-    pts.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut mesh = egui::epaint::Mesh::default();
-    for p in outer.iter().chain(inner.iter()) {
-        mesh.colored_vertex(*p, color);
-    }
-    let mut o = pts.iter().rev().find(|p| p.1).unwrap().2;
-    let mut i = pts.iter().rev().find(|p| !p.1).unwrap().2;
-    for &(_, is_outer, k) in &pts {
-        // Each step advances along one polygon: triangle (outer, next, inner).
-        mesh.add_triangle(o, k, i);
-        if is_outer {
-            o = k;
-        } else {
-            i = k;
-        }
-    }
-    mesh
-}
-
 impl LjosApp {
     /// Render settings for display: the crop tool shows the whole, unrotated frame.
     fn display_settings(&self) -> Settings {
         let mut rs = self.settings.clone();
-        if self.tool == Tool::Crop {
+        if self.tool.geometric() {
             rs.geometry = Geometry { quarter_turns: rs.geometry.quarter_turns, ..Geometry::default() };
         }
         rs
     }
 
     fn overlay(&self) -> (u32, u32) {
-        if self.tool == Tool::Crop {
+        if self.tool.geometric() {
             return (0, 0);
         }
         if let Some(a) = self.alt_view {
@@ -300,20 +282,29 @@ impl LjosApp {
         *slot = Some(Layer { id, _tex: tex, view, key, ps, frame, rect, quality, filter });
     }
 
-    /// Histogram of a whole-frame layer.
-    fn update_histogram(&mut self, detail: bool) {
-        let l = if detail { &self.view.detail } else { &self.view.base };
-        let Some(l) = l else { return };
-        // Overlays (Alt views, masks) and the uncropped crop-tool frame are not the photo.
-        if !l.whole() || l.key.overlay != (0, 0) || self.tool == Tool::Crop || self.view.hist_key.as_ref() == Some(&l.key) && l.quality == Quality::Fast {
+    /// Histogram of the photo as edited (crop included, no overlay), from a small
+    /// quick render of the whole frame. It does not depend on the zoom or on the
+    /// progressive refinement, so it follows every edit at once and never jumps after.
+    fn update_histogram(&mut self, src: &Source, path: &std::path::Path) {
+        let key = ContentKey { path: path.to_path_buf(), settings: self.settings.clone(), display: self.display_id, overlay: (0, 0) };
+        if self.view.hist_key.as_ref() == Some(&key) {
             return;
         }
-        let (gpu, view, w, h) = (&self.gpu, &l.view, l.rect[2], l.rect[3]);
-        match crate::catch(|| Ok(render::histogram(gpu, view, w, h))) {
+        let (w1, h1) = render::output_size(src, &self.settings, 1.0);
+        let ps = (HIST_LONG / w1.max(h1) as f32).min(1.0);
+        let film = self.film_lut();
+        let opts = RenderOpts { scale: ps, quality: Quality::Fast, target: Target::Display, output: self.display.clone(), overlay: (0, 0), film };
+        let gpu = self.gpu.clone();
+        let (s, lens) = (self.settings.clone(), self.lens.clone());
+        let r = &mut self.view.hist_renderer;
+        match crate::catch(|| {
+            let out = r.render(&gpu, src, &s, &opts, lens.as_ref(), None);
+            Ok(render::histogram(&gpu, &out.view, out.w, out.h))
+        }) {
             Ok(h) => self.view.hist = Some(Box::new(h)),
             Err(e) => log::warn!("histogram: {e:#}"),
         }
-        self.view.hist_key = Some(l.key.clone());
+        self.view.hist_key = Some(key);
     }
 
     /// Brings the layers up to date for the current view; called once per frame.
@@ -353,6 +344,13 @@ impl LjosApp {
             }
         }
 
+        // Back at fit: the whole-frame layer kept underneath is the fit render.
+        if self.view.fit
+            && self.view.detail.as_ref().is_none_or(|d| !d.whole() || (d.ps - ps).abs() > 1e-6)
+            && self.view.base.as_ref().is_some_and(|b| b.whole() && b.key == key && (b.ps - ps).abs() < 1e-6)
+        {
+            std::mem::swap(&mut self.view.detail, &mut self.view.base);
+        }
         let d_content = self.view.detail.as_ref().is_some_and(|d| d.key == key);
         let d_geom = self.view.detail.as_ref().is_some_and(|d| (d.ps - ps).abs() < 1e-6 && d.covers(want));
         if !(d_content && d_geom) {
@@ -365,9 +363,6 @@ impl LjosApp {
                 self.view.job = None;
                 let q = if full_now { Quality::Full } else { Quality::Fast };
                 self.render_into(&wrs, true, src, rs, &key, ps, want, q);
-                if self.view.fit {
-                    self.update_histogram(true);
-                }
                 ctx.request_repaint();
             }
         } else if let Some((dps, rect)) = self.view.detail.as_ref().map(|d| (d.ps, d.rect))
@@ -396,9 +391,6 @@ impl LjosApp {
                 let frame = render::output_size(&jsrc, &job.settings, job.opts.scale);
                 let (ps, rect) = (job.opts.scale, job.rect);
                 self.set_layer(&wrs, true, job.texture, jkey, ps, frame, rect, Quality::Full);
-                if self.view.fit {
-                    self.update_histogram(true);
-                }
                 self.renderer.pool.clear();
                 ctx.request_repaint();
             } else {
@@ -416,7 +408,6 @@ impl LjosApp {
         {
             let (fw, fh) = render::output_size(src, rs, fit_ps);
             self.render_into(&wrs, false, src, rs, &key, fit_ps, [0, 0, fw, fh], Quality::Fast);
-            self.update_histogram(false);
             ctx.request_repaint();
         }
     }
@@ -451,7 +442,7 @@ impl LjosApp {
             ui.painter().text(avail.center(), egui::Align2::CENTER_CENTER, format!("{}  {e}", egui_phosphor::regular::WARNING), egui::FontId::proportional(14.0), Color32::LIGHT_RED);
             return;
         }
-        let margin = if self.tool == Tool::Crop { 28.0 } else { 0.0 };
+        let margin = 0.0;
         let canvas = avail.shrink(margin);
         if canvas.width() < 16.0 || canvas.height() < 16.0 {
             return;
@@ -470,7 +461,7 @@ impl LjosApp {
             return;
         };
         self.update_lens(&src);
-        if self.tool == Tool::Crop {
+        if self.tool.geometric() {
             self.view.fit = true;
         }
         let rs = self.display_settings();
@@ -488,7 +479,7 @@ impl LjosApp {
             self.view.center = Vec2::splat(0.5);
         }
         let img_size = |z: f32| Vec2::new(w1f, h1f) * z / ppp;
-        if resp.hovered() && self.tool != Tool::Crop {
+        if resp.hovered() && !self.tool.geometric() {
             let (scroll, zd, pos) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.pointer.hover_pos()));
             let f = zd * (scroll * 0.0035).exp();
             if (f - 1.0).abs() > 1e-4
@@ -519,7 +510,26 @@ impl LjosApp {
         let img = Rect::from_min_size(min, size);
 
         let key = ContentKey { path: path.clone(), settings: rs.clone(), display: self.display_id, overlay: self.overlay() };
-        self.schedule(frame, &src, &rs, key, img, canvas, ppp);
+        self.schedule(frame, &src, &rs, key.clone(), img, canvas, ppp);
+        self.update_histogram(&src, &path);
+
+        // Crop and straighten: the tool draws the whole photo turned under an upright
+        // crop (no re-render while turning) and edits the geometry.
+        if self.tool.geometric() {
+            let layer = self.view.detail.as_ref().filter(|d| d.key == key && d.whole()).map(|d| d.id);
+            match layer {
+                Some(id) => {
+                    let (ow, oh) = src.oriented_size(self.settings.geometry.quarter_turns);
+                    let mode = if self.tool == Tool::Straighten { CropMode::Straighten } else { CropMode::Crop };
+                    self.crop.show(ui, &resp, avail, id, ow as f32, oh as f32, mode, &mut self.settings.geometry);
+                }
+                None => {
+                    let sp = Rect::from_center_size(canvas.center(), Vec2::splat(28.0));
+                    ui.put(sp, egui::Spinner::new().size(28.0).color(theme::ACCENT));
+                }
+            }
+            return;
+        }
 
         // Draw: whole frame underneath when zoomed, then the detailed render.
         let painter = ui.painter_at(avail);
@@ -528,7 +538,9 @@ impl LjosApp {
         for detail in [false, true] {
             let slot = if detail { &mut self.view.detail } else { &mut self.view.base };
             let Some(l) = slot else { continue };
-            if l.key.path != path || (!detail && self.view.fit) {
+            // The whole-frame layer stays underneath at any zoom: zooming out never
+            // shows only the piece that was rendered for the zoomed view.
+            if l.key.path != path || (!detail && !l.whole()) {
                 continue;
             }
             let filter = if nearest && detail && l.ps >= 0.999 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
@@ -555,31 +567,43 @@ impl LjosApp {
         let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
 
         match self.tool {
-            Tool::Crop => self.crop_overlay(ui, &resp, &painter, &map, ow, oh, pointer),
-            Tool::WbPicker => {
+            Tool::Crop | Tool::Straighten => {}
+            Tool::WbPicker | Tool::HslPicker => {
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
                 }
-                if let Some(pos) = pointer {
+                let origin = ui.input(|i| i.pointer.press_origin());
+                if resp.drag_started()
+                    && let Some(o) = origin
+                {
+                    self.view.drag = Some(Drag::Pick { start: o });
+                }
+                let mut picked = None;
+                if let Some(Drag::Pick { start }) = self.view.drag.clone()
+                    && let Some(pos) = pointer
+                {
+                    let r = Rect::from_two_pos(start, pos).intersect(img);
+                    painter.rect_filled(r, 0.0, Color32::from_white_alpha(18));
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::BLACK), egui::StrokeKind::Outside);
+                    painter.rect_stroke(r, 0.0, Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
+                    if resp.drag_stopped() {
+                        picked = Some(r);
+                    }
+                } else if let Some(pos) = pointer {
                     painter.circle_stroke(pos, 7.0, Stroke::new(1.5, Color32::WHITE));
                     painter.circle_stroke(pos, 8.5, Stroke::new(1.0, Color32::BLACK));
                 }
                 if resp.clicked()
                     && let Some(pos) = resp.interact_pointer_pos()
                 {
-                    let o = map.to_ori(pos);
-                    let sp = render::ori_to_sensor(&src, &self.settings, o);
-                    match src.sample_neutral(sp[0], sp[1], 2) {
-                        Some(n) => {
-                            let xy = src.xy_for_neutral(n);
-                            let (t, tint) = crate::color::xy_to_temp_tint(xy);
-                            let b = &mut self.settings.basic;
-                            b.wb_mode = WbMode::Custom;
-                            b.temperature = t.round() as f32;
-                            b.tint = tint.round() as f32;
-                            self.tool = Tool::None;
-                        }
-                        None => self.set_status("White balance: pick a neutral area that is neither clipped nor black"),
+                    picked = Some(Rect::from_center_size(pos, Vec2::splat(9.0)).intersect(img));
+                }
+                if let Some(r) = picked.filter(|r| r.is_positive()) {
+                    if self.tool == Tool::WbPicker {
+                        self.pick_white(&src, &map, r);
+                    } else {
+                        let u = Rect::from_min_max(((r.min - img.min) / img.size()).to_pos2(), ((r.max - img.min) / img.size()).to_pos2());
+                        self.pick_hsl(&src, u);
                     }
                 }
             }
@@ -608,98 +632,6 @@ impl LjosApp {
         }
         if resp.drag_stopped() {
             self.view.drag = None;
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn crop_overlay(&mut self, ui: &mut egui::Ui, resp: &egui::Response, painter: &egui::Painter, map: &FrameMap, ow: f32, oh: f32, pointer: Option<Pos2>) {
-        // What a drag grabs is decided where the button went down, not where the drag
-        // was recognized (that can be far away on a slow frame).
-        let origin = ui.input(|i| i.pointer.press_origin());
-        let g = self.settings.geometry.clone();
-        let corners = geometry::corners(&g, ow, oh).map(|p| map.to_screen(p));
-        let img = map.img;
-        dim_outside(painter, [img.left_top(), img.right_top(), img.right_bottom(), img.left_bottom()], corners, Color32::from_black_alpha(150));
-        painter.add(egui::Shape::closed_line(corners.to_vec(), Stroke::new(1.5, Color32::WHITE)));
-        // Rule-of-thirds grid.
-        let thin = Stroke::new(0.7, Color32::from_white_alpha(110));
-        for k in 1..3 {
-            let t = k as f32 / 3.0;
-            painter.line_segment([corners[0].lerp(corners[1], t), corners[3].lerp(corners[2], t)], thin);
-            painter.line_segment([corners[0].lerp(corners[3], t), corners[1].lerp(corners[2], t)], thin);
-        }
-        let handles = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)];
-        let hpos = |hx: i32, hy: i32| -> [f32; 2] { geometry::from_local(&g, ow, oh, [hx as f32 * g.crop_w * ow * 0.5, hy as f32 * g.crop_h * oh * 0.5]) };
-        let mut grabbed = None;
-        let mut best = 14.0f32;
-        for &(hx, hy) in &handles {
-            let sp = map.to_screen(hpos(hx, hy));
-            let active = match &self.view.drag {
-                Some(Drag::CropHandle { hx: ax, hy: ay, .. }) => (*ax, *ay) == (hx, hy),
-                _ => self.view.drag.is_none() && pointer.is_some_and(|p| p.distance(sp) < 14.0),
-            };
-            if let Some(d) = origin.map(|p| p.distance(sp))
-                && d < best
-            {
-                best = d;
-                grabbed = Some((hx, hy));
-            }
-            widgets::handle(painter, sp, active);
-        }
-        let inside = |o: [f32; 2]| {
-            let l = geometry::to_local(&g, ow, oh, o);
-            l[0].abs() <= g.crop_w * ow * 0.5 && l[1].abs() <= g.crop_h * oh * 0.5
-        };
-        if self.view.drag.is_none()
-            && let Some(p) = pointer
-        {
-            let icon = if (0..8).any(|k| map.to_screen(hpos(handles[k].0, handles[k].1)).distance(p) < 14.0) {
-                CursorIcon::Crosshair
-            } else if inside(map.to_ori(p)) {
-                CursorIcon::Move
-            } else {
-                CursorIcon::Alias
-            };
-            ui.ctx().set_cursor_icon(icon);
-        }
-        let px_per_ori = img.width() / ow;
-        if resp.drag_started()
-            && let Some(pos) = origin.or(resp.interact_pointer_pos())
-        {
-            let o = map.to_ori(pos);
-            self.view.drag = Some(if let Some((hx, hy)) = grabbed {
-                Drag::CropHandle { hx, hy, base: g.clone() }
-            } else if inside(o) {
-                Drag::CropMove { base: g.clone(), start: o }
-            } else {
-                let c = [g.crop_cx * ow, g.crop_cy * oh];
-                Drag::CropRotate { base: g.clone(), start_angle: (o[1] - c[1]).atan2(o[0] - c[0]).to_degrees() }
-            });
-        }
-        if resp.dragged()
-            && let Some(pos) = resp.interact_pointer_pos()
-        {
-            let o = map.to_ori(pos);
-            let min_px = 24.0 / px_per_ori;
-            let new = match &self.view.drag {
-                Some(Drag::CropHandle { hx, hy, base }) => Some(geometry::drag_handle(base, *hx, *hy, geometry::to_local(base, ow, oh, o), ow, oh, min_px)),
-                Some(Drag::CropMove { base, start }) => Some(geometry::translate(base, o[0] - start[0], o[1] - start[1], ow, oh)),
-                Some(Drag::CropRotate { base, start_angle }) => {
-                    let c = [base.crop_cx * ow, base.crop_cy * oh];
-                    let a = (o[1] - c[1]).atan2(o[0] - c[0]).to_degrees();
-                    let mut d = a - start_angle;
-                    if d > 180.0 {
-                        d -= 360.0;
-                    } else if d < -180.0 {
-                        d += 360.0;
-                    }
-                    Some(geometry::straighten(base, (base.angle + d).clamp(-45.0, 45.0), ow, oh))
-                }
-                _ => None,
-            };
-            if let Some(n) = new {
-                self.settings.geometry = n;
-            }
         }
     }
 
@@ -754,8 +686,23 @@ impl LjosApp {
             }
             widgets::handle(painter, *p, near);
         }
-        if hover.is_some() && self.view.drag.is_none() {
-            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+        // Cursors: move for the center, a resize arrow along the handle's direction.
+        let cursor_for = |h: u8| -> CursorIcon {
+            let at = |k: u8| pts.iter().find(|(q, _)| *q == k).map(|(_, p)| *p).unwrap_or_default();
+            match (&shape, h) {
+                (_, 0) => CursorIcon::Move,
+                (MaskShape::Radial { .. }, k) => resize_cursor(at(k) - at(0)),
+                (MaskShape::Linear { .. }, _) => resize_cursor(at(2) - at(1)),
+            }
+        };
+        match &self.view.drag {
+            Some(Drag::Mask { idx: di, handle, .. }) if *di == idx => ui.ctx().set_cursor_icon(cursor_for(*handle)),
+            None => {
+                if let Some(h) = hover {
+                    ui.ctx().set_cursor_icon(cursor_for(h));
+                }
+            }
+            _ => {}
         }
         // Grab by where the button went down (the drag is recognized a few px later).
         let origin = ui.input(|i| i.pointer.press_origin());
@@ -802,6 +749,145 @@ impl LjosApp {
     }
 }
 
+impl LjosApp {
+    /// White balance from the neutral average of a screen rectangle of the photo.
+    fn pick_white(&mut self, src: &Source, map: &FrameMap, r: Rect) {
+        let n = 12;
+        let mut acc = [0.0f64; 3];
+        let mut k = 0;
+        for j in 0..n {
+            for i in 0..n {
+                let pos = Pos2::new(r.left() + r.width() * (i as f32 + 0.5) / n as f32, r.top() + r.height() * (j as f32 + 0.5) / n as f32);
+                let sp = render::ori_to_sensor(src, &self.settings, map.to_ori(pos));
+                if let Some(v) = src.sample_neutral(sp[0], sp[1], 1) {
+                    for c in 0..3 {
+                        acc[c] += v[c];
+                    }
+                    k += 1;
+                }
+                if r.width() < 10.0 && r.height() < 10.0 {
+                    break;
+                }
+            }
+            if r.width() < 10.0 && r.height() < 10.0 {
+                break;
+            }
+        }
+        if k == 0 {
+            self.set_status("White balance: pick a neutral area that is neither clipped nor black");
+            return;
+        }
+        let xy = src.xy_for_neutral([acc[0] / k as f64, acc[1] / k as f64, acc[2] / k as f64]);
+        let (t, tint) = crate::color::xy_to_temp_tint(xy);
+        let b = &mut self.settings.basic;
+        b.wb_mode = WbMode::Custom;
+        b.temperature = (t.round() as f32).clamp(2000.0, 50000.0);
+        b.tint = (tint.round() as f32).clamp(-150.0, 150.0);
+        self.tool = Tool::None;
+    }
+
+    /// A new HSL point covering the colors inside `u` (normalized frame rectangle), as
+    /// the HSL stage sees them: a quick render without HSL points and without the
+    /// stages after it, in linear ProPhoto, read back and converted to OkLCh.
+    fn pick_hsl(&mut self, src: &Source, u: Rect) {
+        if self.settings.hsl.len() >= crate::settings::MAX_HSL_POINTS {
+            self.tool = Tool::None;
+            return;
+        }
+        let mut s = self.settings.clone();
+        s.hsl.clear();
+        s.grading = Default::default();
+        s.effects = Default::default();
+        s.detail.sharpen_amount = 0.0;
+        s.film = crate::settings::FilmProfile::None;
+        let (w1, h1) = render::output_size(src, &s, 1.0);
+        let ps = (900.0 / w1.max(h1) as f32).min(1.0);
+        let (fw, fh) = render::output_size(src, &s, ps);
+        let rect = px_rect(u, fw, fh, 0.0);
+        let linear = crate::color::OutputTransform {
+            matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            trc_lut: (0..crate::color::TRC_LUT_SIZE).map(|i| i as f32 / (crate::color::TRC_LUT_SIZE - 1) as f32).collect(),
+            icc: Vec::new(),
+            name: "linear ProPhoto".into(),
+        };
+        let opts = RenderOpts { scale: ps, quality: Quality::Fast, target: Target::Export, output: Arc::new(linear), overlay: (0, 0), film: None };
+        let gpu = self.gpu.clone();
+        let lens = self.lens.clone();
+        let r = &mut self.view.hist_renderer;
+        let px = crate::catch(|| {
+            let out = r.render(&gpu, src, &s, &opts, lens.as_ref(), Some(rect));
+            let bytes = gpu.read_texture(&out.texture, 8);
+            Ok(bytes
+                .chunks_exact(8)
+                .map(|p| [0, 1, 2].map(|c| u16::from_le_bytes([p[2 * c], p[2 * c + 1]]) as f32 / 65535.0))
+                .collect::<Vec<[f32; 3]>>())
+        });
+        match px {
+            Ok(px) if !px.is_empty() => {
+                let p = hsl_point_for(&px);
+                self.settings.hsl.push(p);
+                self.selected_hsl = Some(self.settings.hsl.len() - 1);
+                self.tool = Tool::None;
+            }
+            Ok(_) => {}
+            Err(e) => self.set_status(format!("Color picker: {e:#}")),
+        }
+    }
+}
+
+/// OkLab of a linear ProPhoto color.
+fn pp_to_oklab(c: [f32; 3]) -> [f32; 3] {
+    let m = crate::color::prophoto_to_lsrgb();
+    let s = [0, 1, 2].map(|i| (m[i][0] * c[0] as f64 + m[i][1] * c[1] as f64 + m[i][2] * c[2] as f64) as f32);
+    let l = 0.412_221_46 * s[0] + 0.536_332_55 * s[1] + 0.051_445_995 * s[2];
+    let mm = 0.211_903_5 * s[0] + 0.680_699_5 * s[1] + 0.107_396_96 * s[2];
+    let ss = 0.088_302_46 * s[0] + 0.281_718_85 * s[1] + 0.629_978_7 * s[2];
+    let (l, mm, ss) = (l.max(0.0).cbrt(), mm.max(0.0).cbrt(), ss.max(0.0).cbrt());
+    [
+        0.210_454_26 * l + 0.793_617_8 * mm - 0.004_072_047 * ss,
+        1.977_998_5 * l - 2.428_592_2 * mm + 0.450_593_7 * ss,
+        0.025_904_037 * l + 0.782_771_77 * mm - 0.808_675_77 * ss,
+    ]
+}
+
+/// An HSL point centered on a set of colors (linear ProPhoto), wide enough to cover
+/// them: the point's Gaussian then falls off smoothly beyond them. Units as in the
+/// shader: hue in degrees of OkLab, "saturation" = OkLCh chroma / 0.25, lightness = L.
+fn hsl_point_for(px: &[[f32; 3]]) -> crate::settings::HslPoint {
+    let n = px.len() as f32;
+    let labs: Vec<[f32; 3]> = px.iter().map(|&c| pp_to_oklab(c)).collect();
+    let (mut sl, mut sc, mut sa, mut sb) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    for l in &labs {
+        let c = (l[1] * l[1] + l[2] * l[2]).sqrt();
+        sl += l[0];
+        sc += c / 0.25;
+        // Hue: chroma-weighted unit vectors (neutrals have no hue).
+        if c > 1e-5 {
+            sa += l[1];
+            sb += l[2];
+        }
+    }
+    let (ml, mc) = (sl / n, sc / n);
+    let csum: f32 = labs.iter().map(|l| (l[1] * l[1] + l[2] * l[2]).sqrt()).sum::<f32>().max(1e-6);
+    let hue = sb.atan2(sa).to_degrees().rem_euclid(360.0);
+    // Circular spread of the hue: R = |Σ c·(cos h, sin h)| / Σ c.
+    let r = ((sa * sa + sb * sb).sqrt() / csum).clamp(1e-4, 1.0);
+    let hue_sd = (-2.0 * r.ln()).sqrt().to_degrees();
+    let sd = |f: &dyn Fn(&[f32; 3]) -> f32, m: f32| (labs.iter().map(|l| (f(l) - m).powi(2)).sum::<f32>() / n).sqrt();
+    let c_sd = sd(&|l| (l[1] * l[1] + l[2] * l[2]).sqrt() / 0.25, mc);
+    let l_sd = sd(&|l| l[0], ml);
+    crate::settings::HslPoint {
+        enabled: true,
+        hue,
+        sat: mc.clamp(0.0, 1.0),
+        lum: ml.clamp(0.0, 1.0),
+        q_hue: (1.5 * hue_sd + 8.0).clamp(8.0, 120.0),
+        q_sat: (1.5 * c_sd + 0.08).clamp(0.08, 1.0),
+        q_lum: (1.5 * l_sd + 0.08).clamp(0.08, 1.0),
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -810,34 +896,5 @@ mod tests {
     fn px_rect_clamps() {
         let r = px_rect(Rect::from_min_max(Pos2::new(-0.1, 0.2), Pos2::new(0.5, 1.3)), 1000, 500, 10.0);
         assert_eq!(r, [0, 90, 510, 410]);
-    }
-
-    /// The dimmed area is the rectangle minus the crop, covered once, at any angle and
-    /// also when a crop corner touches the border.
-    #[test]
-    fn dim_mesh_covers_once() {
-        let area = |m: &egui::epaint::Mesh| -> f32 {
-            m.indices
-                .chunks(3)
-                .map(|t| {
-                    let (a, b, c) = (m.vertices[t[0] as usize].pos, m.vertices[t[1] as usize].pos, m.vertices[t[2] as usize].pos);
-                    ((b - a).x * (c - a).y - (b - a).y * (c - a).x).abs() / 2.0
-                })
-                .sum()
-        };
-        let outer = [Pos2::new(0.0, 0.0), Pos2::new(600.0, 0.0), Pos2::new(600.0, 400.0), Pos2::new(0.0, 400.0)];
-        for (deg, cx, cy, hw, hh) in [(0.0f32, 300.0, 200.0, 150.0, 100.0), (12.0, 300.0, 200.0, 200.0, 120.0), (-30.0, 250.0, 180.0, 160.0, 90.0), (40.0, 300.0, 200.0, 120.0, 60.0)] {
-            let (s, c) = deg.to_radians().sin_cos();
-            let inner = [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(|[x, y]| Pos2::new(cx + c * x - s * y, cy + s * x + c * y));
-            let m = dim_mesh(outer, inner, Color32::BLACK);
-            let want = 600.0 * 400.0 - 4.0 * hw * hh;
-            assert!((area(&m) - want).abs() < 1e-2 * want, "{deg}°: {} vs {want}", area(&m));
-        }
-        // A straightened crop inscribed in the frame (corners on the border).
-        let g = geometry::straighten(&Geometry::default(), 10.0, 600.0, 400.0);
-        let inner = geometry::corners(&g, 600.0, 400.0).map(|p| Pos2::new(p[0], p[1]));
-        let m = dim_mesh(outer, inner, Color32::BLACK);
-        let want = 600.0 * 400.0 - g.crop_w * 600.0 * g.crop_h * 400.0;
-        assert!((area(&m) - want).abs() < 1e-2 * want, "{} vs {want}", area(&m));
     }
 }

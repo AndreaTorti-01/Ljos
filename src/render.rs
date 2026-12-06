@@ -145,6 +145,8 @@ impl Source {
             WbMode::AsShot => self.as_shot_xy,
             WbMode::Auto => self.auto_xy,
             WbMode::Custom => color::temp_tint_to_xy(s.basic.temperature as f64, s.basic.tint as f64),
+            WbMode::Daylight => color::D55_XY,
+            WbMode::Tungsten => color::A_XY,
         }
     }
 

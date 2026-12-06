@@ -47,8 +47,16 @@ pub struct ExportUi {
     gpu: Gpu,
     open: bool,
     job: Option<Job>,
-    request: Option<Vec<PathBuf>>,
+    /// Paths to export, and whether existing files are replaced.
+    request: Option<(Vec<PathBuf>, bool)>,
+    /// Files that would be written over: the user chooses first.
+    conflict: Option<Conflict>,
     est: Estimate,
+}
+
+struct Conflict {
+    paths: Vec<PathBuf>,
+    existing: Vec<PathBuf>,
 }
 
 /// What the dialog needs from the app.
@@ -74,7 +82,7 @@ fn human(bytes: u64) -> String {
 
 impl ExportUi {
     pub fn new(gpu: Gpu) -> Self {
-        Self { gpu, open: false, job: None, request: None, est: Estimate::default() }
+        Self { gpu, open: false, job: None, request: None, conflict: None, est: Estimate::default() }
     }
 
     /// The top-bar button (and the progress of a running export).
@@ -84,6 +92,7 @@ impl ExportUi {
             .corner_radius(7);
         if ui.add(b).on_hover_text("Export (JPEG, TIFF, PNG)").clicked() {
             self.open = !self.open;
+            self.conflict = None;
         }
         if let Some(j) = &self.job {
             let d = j.done.load(Ordering::Relaxed);
@@ -97,7 +106,7 @@ impl ExportUi {
     }
 
     /// Paths the user asked to export this frame.
-    pub fn take_request(&mut self) -> Option<Vec<PathBuf>> {
+    pub fn take_request(&mut self) -> Option<(Vec<PathBuf>, bool)> {
         self.request.take()
     }
 
@@ -118,108 +127,164 @@ impl ExportUi {
         msg
     }
 
-    pub fn window(&mut self, ctx: &egui::Context, prefs: &mut Prefs, cur: Current<'_>) {
-        if !self.open {
-            // A running estimate is abandoned: forget what it was for.
-            if self.est.rx.take().is_some() {
-                self.est.key = None;
-                self.est.value = None;
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.conflict = None;
+    }
+
+    /// Forgets a running estimate when the panel is closed.
+    pub fn idle(&mut self) {
+        if !self.open && self.est.rx.take().is_some() {
+            self.est.key = None;
+            self.est.value = None;
+        }
+    }
+
+    /// The export settings, shown in place of the editing controls.
+    pub fn panel(&mut self, ui: &mut egui::Ui, prefs: &mut Prefs, cur: Current<'_>) {
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Export").size(16.0).color(theme::TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if super::widgets::icon_button(ui, ph::X, "Back to the controls").clicked() {
+                    self.close();
+                }
+            });
+        });
+        super::widgets::rule(ui);
+        let e = &mut prefs.export;
+        egui::Grid::new("export").num_columns(2).spacing([10.0, 9.0]).show(ui, |ui| {
+            ui.label(RichText::new("Format").color(theme::TEXT_WEAK));
+            ui.horizontal(|ui| {
+                for (f, n) in [(Format::Jpeg, "JPEG"), (Format::Tiff16, "TIFF 16"), (Format::Png16, "PNG 16")] {
+                    changed |= ui.selectable_value(&mut e.format, f, n).changed();
+                }
+            });
+            ui.end_row();
+            ui.label(RichText::new("Color space").color(theme::TEXT_WEAK));
+            egui::ComboBox::from_id_salt("space").width(150.0).selected_text(e.space.name()).show_ui(ui, |ui| {
+                for s in OutputSpace::ALL {
+                    changed |= ui.selectable_value(&mut e.space, s, s.name()).changed();
+                }
+            });
+            ui.end_row();
+            ui.label(RichText::new("Long edge").color(theme::TEXT_WEAK));
+            ui.horizontal(|ui| {
+                let mut full = e.long_edge == 0;
+                if ui.checkbox(&mut full, "Full size").changed() {
+                    e.long_edge = if full { 0 } else { 2048 };
+                    changed = true;
+                }
+                if !full {
+                    changed |= ui.add(egui::DragValue::new(&mut e.long_edge).range(64..=20000).suffix(" px")).changed();
+                }
+            });
+            ui.end_row();
+            ui.label(RichText::new("Folder").color(theme::TEXT_WEAK));
+            ui.horizontal(|ui| {
+                let txt = if e.folder.as_os_str().is_empty() {
+                    "Next to the raw".to_string()
+                } else {
+                    e.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| e.folder.display().to_string())
+                };
+                let r = ui.add(egui::Button::new(format!("{}  {txt}", ph::FOLDER)).truncate()).on_hover_text("Choose the folder");
+                let r = if e.folder.as_os_str().is_empty() { r } else { r.on_hover_text(e.folder.display().to_string()) };
+                if r.clicked()
+                    && let Some(d) = rfd::FileDialog::new().pick_folder()
+                {
+                    e.folder = d;
+                    changed = true;
+                }
+                if !e.folder.as_os_str().is_empty() && ui.small_button(ph::X).on_hover_text("Next to the raw file").clicked() {
+                    e.folder = Default::default();
+                    changed = true;
+                }
+            });
+            ui.end_row();
+        });
+        if e.format == Format::Jpeg {
+            ui.add_space(4.0);
+            let mut q = e.quality as f32;
+            if Slider::new("Quality", &mut q, 50.0..=100.0, 92.0).show(ui).resp.changed() {
+                e.quality = q.round() as u8;
+                changed = true;
+            }
+            changed |= ui
+                .checkbox(&mut e.full_chroma, "Full color resolution (4:4:4)")
+                .on_hover_text("Off: 4:2:0 chroma subsampling, smaller files. Progressive with optimized Huffman tables either way.")
+                .changed();
+        }
+        if changed {
+            self.conflict = None;
+        }
+        super::widgets::rule(ui);
+        self.estimate_row(ui, e, &cur);
+        ui.add_space(10.0);
+        let busy = self.job.is_some();
+        if let Some(c) = &self.conflict {
+            let n = c.existing.len();
+            let names: Vec<String> = c.existing.iter().take(3).filter_map(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).collect();
+            let more = if n > 3 { format!(" and {} more", n - 3) } else { String::new() };
+            let what = if n == 1 { "already exists" } else { "already exist" };
+            ui.label(RichText::new(format!("{}{more} {what}.", names.join(", "))).color(theme::ACCENT));
+            ui.add_space(2.0);
+            let mut choice = None;
+            ui.horizontal(|ui| {
+                if ui.button("Replace").on_hover_text("Write over the existing files").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Keep both").on_hover_text("Export under a new name (name-1, name-2, …)").clicked() {
+                    choice = Some(false);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.conflict = None;
+                }
+            });
+            if let Some(replace) = choice {
+                let c = self.conflict.take().unwrap();
+                self.request = Some((c.paths, replace));
             }
             return;
         }
-        let mut open = self.open;
-        let mut changed = false;
-        egui::Window::new(RichText::new(format!("{}  Export", ph::EXPORT)).size(14.0))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-350.0, 48.0))
-            .show(ctx, |ui| {
-                ui.set_width(300.0);
-                let e = &mut prefs.export;
-                egui::Grid::new("export").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                    ui.label(RichText::new("Format").color(theme::TEXT_WEAK));
-                    ui.horizontal(|ui| {
-                        for (f, n) in [(Format::Jpeg, "JPEG"), (Format::Tiff16, "TIFF 16"), (Format::Png16, "PNG 16")] {
-                            changed |= ui.selectable_value(&mut e.format, f, n).changed();
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Color space").color(theme::TEXT_WEAK));
-                    egui::ComboBox::from_id_salt("space").selected_text(e.space.name()).show_ui(ui, |ui| {
-                        for s in OutputSpace::ALL {
-                            changed |= ui.selectable_value(&mut e.space, s, s.name()).changed();
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Long edge").color(theme::TEXT_WEAK));
-                    ui.horizontal(|ui| {
-                        let mut full = e.long_edge == 0;
-                        if ui.checkbox(&mut full, "Full size").changed() {
-                            e.long_edge = if full { 0 } else { 2048 };
-                            changed = true;
-                        }
-                        if !full {
-                            changed |= ui.add(egui::DragValue::new(&mut e.long_edge).range(64..=20000).suffix(" px")).changed();
-                        }
-                    });
-                    ui.end_row();
-                    ui.label(RichText::new("Folder").color(theme::TEXT_WEAK));
-                    ui.horizontal(|ui| {
-                        let txt = if e.folder.as_os_str().is_empty() {
-                            "Next to the raw".to_string()
-                        } else {
-                            e.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| e.folder.display().to_string())
-                        };
-                        let r = ui.button(format!("{}  {txt}", ph::FOLDER));
-                        let r = if e.folder.as_os_str().is_empty() { r } else { r.on_hover_text(e.folder.display().to_string()) };
-                        if r.clicked()
-                            && let Some(d) = rfd::FileDialog::new().pick_folder()
-                        {
-                            e.folder = d;
-                            changed = true;
-                        }
-                        if !e.folder.as_os_str().is_empty() && ui.small_button(ph::X).on_hover_text("Next to the raw file").clicked() {
-                            e.folder = Default::default();
-                            changed = true;
-                        }
-                    });
-                    ui.end_row();
-                });
-                if e.format == Format::Jpeg {
-                    let mut q = e.quality as f32;
-                    if Slider::new("Quality", &mut q, 50.0..=100.0, 92.0).show(ui).resp.changed() {
-                        e.quality = q.round() as u8;
-                        changed = true;
-                    }
-                    changed |= ui
-                        .checkbox(&mut e.full_chroma, "Full color resolution (4:4:4)")
-                        .on_hover_text("Off: 4:2:0 chroma subsampling, smaller files. Progressive with optimized Huffman tables either way.")
-                        .changed();
+        let mut want: Option<Vec<PathBuf>> = None;
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy && cur.path.is_some(), egui::Button::new(format!("{}  This photo", ph::IMAGE))).clicked()
+                && let Some(p) = &cur.path
+            {
+                want = Some(vec![p.clone()]);
+            }
+            let n = cur.all.len();
+            if n > 1
+                && ui
+                    .add_enabled(!busy, egui::Button::new(format!("{}  All ({n})", ph::IMAGES)))
+                    .on_hover_text("Every photo not marked as rejected")
+                    .clicked()
+            {
+                want = Some(cur.all.clone());
+            }
+        });
+        if let Some(paths) = want {
+            let existing: Vec<PathBuf> = paths.iter().map(|p| export::natural_path(p, e)).filter(|p| p.exists()).collect();
+            if existing.is_empty() {
+                self.request = Some((paths, false));
+            } else {
+                self.conflict = Some(Conflict { paths, existing });
+            }
+        }
+        if let Some(j) = &self.job {
+            ui.add_space(8.0);
+            let d = j.done.load(Ordering::Relaxed);
+            ui.horizontal(|ui| {
+                ui.add(egui::ProgressBar::new(d as f32 / j.total.max(1) as f32).desired_width(ui.available_width() - 34.0).desired_height(8.0))
+                    .on_hover_text(format!("Exporting {d} of {}", j.total));
+                if super::widgets::icon_button(ui, ph::X, "Cancel the export").clicked() {
+                    j.cancel.store(true, Ordering::Relaxed);
                 }
-                ui.add_space(6.0);
-                self.estimate_row(ui, e, &cur);
-                ui.add_space(6.0);
-                let busy = self.job.is_some();
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(!busy && cur.path.is_some(), egui::Button::new(format!("{}  This photo", ph::IMAGE))).clicked()
-                        && let Some(p) = &cur.path
-                    {
-                        self.request = Some(vec![p.clone()]);
-                    }
-                    let n = cur.all.len();
-                    if ui
-                        .add_enabled(!busy && n > 0, egui::Button::new(format!("{}  All ({n})", ph::IMAGES)))
-                        .on_hover_text("Every photo not marked as rejected")
-                        .clicked()
-                    {
-                        self.request = Some(cur.all.clone());
-                    }
-                });
             });
-        self.open = open;
-        if changed {
-            prefs.save();
         }
     }
 
@@ -293,7 +358,7 @@ impl ExportUi {
     }
 
     /// Starts a background export of the given photos (their sidecars are read).
-    pub fn start(&mut self, paths: Vec<PathBuf>, opts: &ExportOptions, film: Arc<FilmLut>, ctx: &egui::Context) {
+    pub fn start(&mut self, paths: Vec<PathBuf>, replace: bool, opts: &ExportOptions, film: Arc<FilmLut>, ctx: &egui::Context) {
         if paths.is_empty() || self.job.is_some() {
             return;
         }
@@ -311,7 +376,7 @@ impl ExportUi {
                 if c2.load(Ordering::Relaxed) {
                     break;
                 }
-                if let Err(e) = crate::catch(|| export_one(&gpu, &mut renderer, &p, &opts, &output, film.clone())) {
+                if let Err(e) = crate::catch(|| export_one(&gpu, &mut renderer, &p, &opts, &output, film.clone(), replace)) {
                     let _ = etx.send(format!("{}: {e:#}", p.display()));
                 }
                 d2.fetch_add(1, Ordering::Relaxed);
@@ -324,7 +389,7 @@ impl ExportUi {
     }
 }
 
-fn export_one(gpu: &Gpu, r: &mut Renderer, path: &Path, o: &ExportOptions, output: &Arc<OutputTransform>, film: Arc<FilmLut>) -> anyhow::Result<()> {
+fn export_one(gpu: &Gpu, r: &mut Renderer, path: &Path, o: &ExportOptions, output: &Arc<OutputTransform>, film: Arc<FilmLut>, replace: bool) -> anyhow::Result<()> {
     let s = xmp::read(path)?.unwrap_or_default();
     let raw = crate::raw::decode(path)?;
     let src = render::load_source(gpu, &raw)?;
@@ -332,6 +397,10 @@ fn export_one(gpu: &Gpu, r: &mut Renderer, path: &Path, o: &ExportOptions, outpu
     let lens = LensCorrection::for_photo(&src.meta, &s.optics.lens_override);
     let film = (s.film != FilmProfile::None).then_some(film);
     let img = export::render_image(gpu, r, &src, &s, output.clone(), film, lens.as_ref(), o.long_edge)?;
-    export::save_new(path, &img, o, output, &src.meta)?;
+    if replace {
+        export::save_replace(path, &img, o, output, &src.meta)?;
+    } else {
+        export::save_new(path, &img, o, output, &src.meta)?;
+    }
     Ok(())
 }

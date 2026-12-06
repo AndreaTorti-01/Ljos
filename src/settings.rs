@@ -9,6 +9,10 @@ pub enum WbMode {
     AsShot,
     Auto,
     Custom,
+    /// CIE standard illuminant D55 (daylight, about 5500 K).
+    Daylight,
+    /// CIE standard illuminant A (incandescent tungsten, 2856 K).
+    Tungsten,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

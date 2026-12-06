@@ -1,6 +1,7 @@
 pub mod app;
 pub mod auto;
 pub mod color;
+pub mod crop;
 pub mod display_icc;
 pub mod export;
 pub mod film;

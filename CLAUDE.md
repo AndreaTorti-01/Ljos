@@ -71,14 +71,16 @@ render and about 30 s for a 24 MP export.
 | `src/tone.rs`, `src/auto.rs` | ACR3-based tone curve LUT; Auto tone |
 | `src/film.rs` | Kodak Gold 200 3D LUT (`data/kodak_gold_200.lut.gz`) and the profile's grain/glow presets |
 | `src/lens.rs` | lensfun DB (`data/lensfun-db.xml.gz`): camera/lens matching, distortion/TCA/vignetting |
-| `src/geometry.rs` | crop rectangle, straighten auto-shrink, handle drags |
+| `src/geometry.rs` | the crop the renderer uses (straighten auto-shrink) |
+| `src/crop.rs` | crop editing math: move, resize, rotate, aspect, line-to-level (closed form, tested) |
 | `src/settings.rs` | `Settings` (serde; every struct `#[serde(default)]`) |
 | `src/xmp.rs` | `.xmp2` sidecar read/write: `crs:` fields (Lightroom compatible), `ljos:Settings` JSON, crop fields |
 | `src/presets.rs` | Reset / Auto / Kodak Gold 200 presets, auto noise reduction |
 | `src/display_icc.rs` | monitor ICC profile detection (Windows, macOS, Linux) |
 | `src/export.rs` | JPEG (mozjpeg) / TIFF16 / PNG16 with EXIF and ICC, atomic writes, size estimate |
 | `src/library.rs` | folder scan, thumbnail threads, moving rejects to `Rejected/` |
-| `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar, filmstrip), `view.rs` (canvas, zoom, progressive layers, crop/mask tools), `panels.rs` (right panel), `export_ui.rs`, `widgets.rs`, `theme.rs` |
+| `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar, filmstrip), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export panel), `widgets.rs`, `theme.rs` |
+| `build.rs`, `assets/ljos.ico` | Windows: icon embedded in the executable (`winresource`) |
 | `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
 | `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |
 | `tools/` | LUT generator, lensfun update, calibration scripts, headless UI helpers |
@@ -103,7 +105,9 @@ render and about 30 s for a 24 MP export.
 ## Invariants (don't break)
 
 - **Never delete user files.** Rejects are *moved* (raw and sidecar) into `Rejected/`.
-  Exports never overwrite: they pick a free name and write a temp file, then rename.
+  An export never replaces a file unless the user chose Replace in the prompt that lists
+  the existing files; otherwise it picks a free name. Either way it writes a temp file
+  first, then renames.
 - **Sidecars** (`<stem>.xmp2`; Adobe's `.xmp` is never written):
   - A reject toggle writes only `xmp:Rating` (−1 means rejected).
   - An edit replaces only the `crs:` keys Ljós writes, plus `ljos:*`.

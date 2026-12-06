@@ -16,7 +16,6 @@ use egui_phosphor::regular as ph;
 
 use super::widgets::{self, Slider, SliderOut};
 use super::{LjosApp, Tool, theme};
-use crate::geometry;
 use crate::settings::{FilmProfile, HslPoint, Mask, MaskShape, Preset, Settings, WbMode, MAX_HSL_POINTS, MAX_MASKS};
 
 /// Overlay modes (see `RenderOpts::overlay`).
@@ -61,10 +60,6 @@ pub fn edit_panels(app: &mut LjosApp, ui: &mut egui::Ui) {
     optics(app, ui);
     widgets::rule(ui);
     effects(app, ui);
-    widgets::rule(ui);
-    geometry_panel(app, ui);
-    widgets::rule(ui);
-    masks(app, ui, &mut alt);
     // Room below the last row, so it scrolls fully into view.
     ui.add_space(48.0);
     app.alt_view = alt.req;
@@ -130,21 +125,34 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let b = &mut app.settings.basic;
         let label = |m: WbMode| match m {
-            WbMode::AsShot => "As Shot",
+            WbMode::AsShot => "As shot",
             WbMode::Auto => "Auto",
             WbMode::Custom => "Custom",
+            WbMode::Daylight => "Daylight",
+            WbMode::Tungsten => "Tungsten",
         };
-        ui.label(RichText::new(ph::THERMOMETER).size(16.0).color(theme::TEXT_WEAK)).on_hover_text("White balance");
-        egui::ComboBox::from_id_salt("wb").width(120.0).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
+        let tip = |m: WbMode| match m {
+            WbMode::AsShot => "As set in the camera",
+            WbMode::Auto => "Estimated from the photo",
+            WbMode::Daylight => "CIE standard illuminant D55 (5500 K daylight)",
+            WbMode::Tungsten => "CIE standard illuminant A (2856 K incandescent light)",
+            WbMode::Custom => "",
+        };
+        ui.add_sized([92.0, 18.0], egui::Label::new(RichText::new("White balance").color(theme::TEXT)));
+        egui::ComboBox::from_id_salt("wb").width(110.0).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
             // Custom is where the sliders and the eyedropper lead, not a choice.
-            for m in [WbMode::AsShot, WbMode::Auto] {
-                ui.selectable_value(&mut b.wb_mode, m, label(m));
+            for m in [WbMode::AsShot, WbMode::Auto, WbMode::Daylight, WbMode::Tungsten] {
+                ui.selectable_value(&mut b.wb_mode, m, label(m)).on_hover_text(tip(m));
             }
         });
-        let picking = app.tool == Tool::WbPicker;
-        if widgets::icon_toggle(ui, picking, ph::EYEDROPPER, "Click a neutral area of the photo").clicked() {
-            app.tool = if picking { Tool::None } else { Tool::WbPicker };
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let picking = app.tool == Tool::WbPicker;
+            if widgets::icon_toggle(ui, picking, ph::EYEDROPPER, "White balance picker: click a neutral spot, or drag a rectangle over a neutral area")
+                .clicked()
+            {
+                app.tool = if picking { Tool::None } else { Tool::WbPicker };
+            }
+        });
     });
     // Temperature / tint show the effective values; moving them switches to Custom.
     let (t0, ti0) = match (&src, app.settings.basic.wb_mode) {
@@ -206,11 +214,17 @@ fn hsl(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
     let lock = film(app);
     ui.add_enabled_ui(!lock, |ui| {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("HSL").color(theme::TEXT_WEAK)).on_hover_text("Color adjustments on ranges of hue, saturation and lightness");
+            ui.label(RichText::new("HSL").color(theme::TEXT)).on_hover_text("Color adjustments on ranges of hue, saturation and lightness");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled_ui(app.settings.hsl.len() < MAX_HSL_POINTS, |ui| widgets::icon_button(ui, ph::PLUS, "Add a color point")).inner.clicked() {
+                let room = app.settings.hsl.len() < MAX_HSL_POINTS;
+                if ui.add_enabled_ui(room, |ui| widgets::icon_button(ui, ph::PLUS, "Add a color point")).inner.clicked() {
                     app.settings.hsl.push(HslPoint::default());
                     app.selected_hsl = Some(app.settings.hsl.len() - 1);
+                }
+                let picking = app.tool == Tool::HslPicker;
+                let tip = "Color picker: drag a rectangle over the colors to adjust. A new point covers them, fading out smoothly around them.";
+                if ui.add_enabled_ui(room || picking, |ui| widgets::icon_toggle(ui, picking, ph::EYEDROPPER, tip)).inner.clicked() {
+                    app.tool = if picking { Tool::None } else { Tool::HslPicker };
                 }
             });
         });
@@ -317,10 +331,8 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
         tip = format!("Profile corrects {}.\n{tip}", has.join(", "));
     }
     let o = &mut app.settings.optics;
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut o.enable_profile, "Lens profile");
-        ui.checkbox(&mut o.remove_ca, "Fringing").on_hover_text("Remove chromatic aberration");
-    });
+    ui.checkbox(&mut o.enable_profile, "Lens corrections").on_hover_text("Distortion and vignetting from the lens profile");
+    ui.checkbox(&mut o.remove_ca, "Remove chromatic aberration").on_hover_text("Color fringes along high-contrast edges, from the lens profile");
     if let Some(src) = &src {
         let cam = crate::lens::find_camera(&src.meta.make, &src.meta.model);
         let current = match (&lens_name, cam) {
@@ -329,7 +341,7 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
             (None, Some(_)) => "No lens profile".into(),
         };
         ui.horizontal(|ui| {
-            ui.label(RichText::new(ph::APERTURE).size(15.0).color(theme::TEXT_WEAK));
+            ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Lens").color(theme::TEXT)));
             egui::ComboBox::from_id_salt("lens")
                 .width(ui.available_width() - 6.0)
                 .height(320.0)
@@ -419,144 +431,189 @@ fn rotate_quarter(s: &mut Settings, clockwise: bool, ow: f32, oh: f32) {
     }
 }
 
-fn geometry_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
+/// Top bar: crop and straighten tools, quarter turns, aspect, crop reset.
+pub fn geometry_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
     let Some(src) = app.source() else { return };
     let (ow, oh) = src.oriented_size(app.settings.geometry.quarter_turns);
     let (ow, oh) = (ow as f32, oh as f32);
-    ui.horizontal(|ui| {
-        let on = app.tool == Tool::Crop;
-        if widgets::icon_toggle(ui, on, ph::CROP, "Crop and straighten (C).\nDrag outside the frame to rotate.").clicked() {
-            app.toggle_crop();
-        }
-        if widgets::icon_button(ui, ph::ARROW_ARC_LEFT, "Rotate left").clicked() {
-            rotate_quarter(&mut app.settings, false, ow, oh);
-        }
-        if widgets::icon_button(ui, ph::ARROW_ARC_RIGHT, "Rotate right").clicked() {
-            rotate_quarter(&mut app.settings, true, ow, oh);
-        }
-        let g = &mut app.settings.geometry;
-        let cur = ASPECTS
-            .iter()
-            .find(|(_, a)| (*a > 0.0 && (g.aspect - a).abs() < 1e-3) || (*a == 0.0 && g.aspect == 0.0))
-            .map(|(n, _)| n.to_string())
-            .unwrap_or_else(|| if (g.aspect - ow / oh).abs() < 1e-3 { "Original".into() } else { format!("{:.3}", g.aspect) });
-        egui::ComboBox::from_id_salt("aspect").width(84.0).selected_text(cur).show_ui(ui, |ui| {
-            for (name, a) in ASPECTS {
-                if ui.selectable_label(false, name).clicked() {
-                    let a = if a < 0.0 { ow / oh } else { a };
-                    geometry::set_aspect(g, a, ow, oh);
+    let on = app.tool == Tool::Crop;
+    if widgets::icon_toggle(ui, on, ph::CROP, "Crop (C).\nDrag the knob above the frame, or outside it, to rotate.").clicked() {
+        app.set_tool(if on { Tool::None } else { Tool::Crop });
+    }
+    let on = app.tool == Tool::Straighten;
+    if widgets::icon_toggle(ui, on, ph::ANGLE, "Straighten (S).\nDraw a line along the horizon, or drag the dial below the photo.").clicked() {
+        app.set_tool(if on { Tool::None } else { Tool::Straighten });
+    }
+    if widgets::icon_button(ui, ph::ARROW_ARC_LEFT, "Rotate left").clicked() {
+        rotate_quarter(&mut app.settings, false, ow, oh);
+    }
+    if widgets::icon_button(ui, ph::ARROW_ARC_RIGHT, "Rotate right").clicked() {
+        rotate_quarter(&mut app.settings, true, ow, oh);
+    }
+    let g = &mut app.settings.geometry;
+    let cur = ASPECTS
+        .iter()
+        .find(|(_, a)| (*a > 0.0 && (g.aspect - a).abs() < 1e-3) || (*a == 0.0 && g.aspect == 0.0))
+        .map(|(n, _)| n.to_string())
+        .unwrap_or_else(|| if (g.aspect - ow / oh).abs() < 1e-3 { "Original".into() } else { format!("{:.3}", g.aspect) });
+    egui::ComboBox::from_id_salt("aspect").width(76.0).selected_text(cur).show_ui(ui, |ui| {
+        for (name, a) in ASPECTS {
+            if ui.selectable_label(false, name).clicked() {
+                let a = if a < 0.0 { ow / oh } else { a };
+                g.aspect = a;
+                if a > 0.0 {
+                    let (w, h) = (ow as f64, oh as f64);
+                    crate::crop::set_aspect(&crate::crop::Crop::from_geometry(g, w, h), a as f64, w, h).write(g, w, h);
                 }
             }
-        })
-        .response
-        .on_hover_text("Aspect ratio");
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, "Reset crop").clicked() {
-                let q = app.settings.geometry.quarter_turns;
-                app.settings.geometry = crate::settings::Geometry { quarter_turns: q, ..Default::default() };
-                app.angle_base = None;
-            }
-        });
-    });
-    let g = &mut app.settings.geometry;
-    let mut angle = g.angle;
-    let o = Slider::new("Straighten", &mut angle, -45.0..=45.0, 0.0).decimals(2).suffix("°").show(ui);
-    if o.resp.changed() {
-        let base = app.angle_base.get_or_insert_with(|| g.clone()).clone();
-        *g = geometry::straighten(&base, angle, ow, oh);
-    }
-    if !o.hot {
-        app.angle_base = None;
+        }
+    })
+    .response
+    .on_hover_text("Aspect ratio");
+    let edited = app.settings.geometry != crate::settings::Geometry { quarter_turns: app.settings.geometry.quarter_turns, ..Default::default() };
+    if ui.add_enabled_ui(edited, |ui| widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, "Reset the crop and the angle")).inner.clicked() {
+        let q = app.settings.geometry.quarter_turns;
+        app.settings.geometry = crate::settings::Geometry { quarter_turns: q, ..Default::default() };
     }
 }
 
-fn masks(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
+/// Top bar: add a mask, and one chip per mask (selecting one shows its controls in
+/// place of the editing panel).
+pub fn mask_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
     let Some(src) = app.source() else { return };
-    let lock = film(app);
     let (ow, oh) = src.oriented_size(app.settings.geometry.quarter_turns);
     let long = ow.max(oh) as f32;
     let g = app.settings.geometry.clone();
     let (cx, cy) = (g.crop_cx * ow as f32 / long, g.crop_cy * oh as f32 / long);
     let size = (g.crop_w * ow as f32).min(g.crop_h * oh as f32) / long;
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Masks").color(theme::TEXT_WEAK));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let can = app.settings.masks.len() < MAX_MASKS;
-            if ui.add_enabled_ui(can, |ui| widgets::icon_button(ui, ph::GRADIENT, "Add a linear gradient")).inner.clicked() {
-                let n = app.settings.masks.len() + 1;
-                let top = cy - g.crop_h * oh as f32 / long * 0.5;
-                app.settings.masks.push(Mask {
-                    name: format!("Linear {n}"),
-                    shape: MaskShape::Linear { x0: cx, y0: top, x1: cx, y1: top + size * 0.4 },
-                    ..Default::default()
-                });
-                app.selected_mask = Some(app.settings.masks.len() - 1);
-            }
-            if ui.add_enabled_ui(can, |ui| widgets::icon_button(ui, ph::CIRCLE_DASHED, "Add a radial gradient")).inner.clicked() {
-                let n = app.settings.masks.len() + 1;
-                app.settings.masks.push(Mask {
-                    name: format!("Radial {n}"),
-                    shape: MaskShape::Radial { cx, cy, rx: size * 0.3, ry: size * 0.22, angle: 0.0, feather: 50.0, invert: false },
-                    ..Default::default()
-                });
-                app.selected_mask = Some(app.settings.masks.len() - 1);
-            }
-            if !app.settings.masks.is_empty() {
-                let on = app.show_mask_overlay;
-                if widgets::icon_toggle(ui, on, ph::EYE, "Show the selected mask (or hold Alt over its sliders)").clicked() {
-                    app.show_mask_overlay = !on;
-                }
-            }
+    let can = app.settings.masks.len() < MAX_MASKS;
+    if ui.add_enabled_ui(can, |ui| widgets::icon_button(ui, ph::CIRCLE_DASHED, "Add a radial mask")).inner.clicked() {
+        let n = app.settings.masks.len() + 1;
+        app.settings.masks.push(Mask {
+            name: format!("Radial {n}"),
+            shape: MaskShape::Radial { cx, cy, rx: size * 0.3, ry: size * 0.22, angle: 0.0, feather: 50.0, invert: false },
+            ..Default::default()
         });
-    });
-    let mut remove = None;
-    for i in 0..app.settings.masks.len() {
+        app.select_mask(Some(app.settings.masks.len() - 1));
+    }
+    if ui.add_enabled_ui(can, |ui| widgets::icon_button(ui, ph::GRADIENT, "Add a linear mask")).inner.clicked() {
+        let n = app.settings.masks.len() + 1;
+        let top = cy - g.crop_h * oh as f32 / long * 0.5;
+        app.settings.masks.push(Mask {
+            name: format!("Linear {n}"),
+            shape: MaskShape::Linear { x0: cx, y0: top, x1: cx, y1: top + size * 0.4 },
+            ..Default::default()
+        });
+        app.select_mask(Some(app.settings.masks.len() - 1));
+    }
+    let n = app.settings.masks.len();
+    // Chips stay compact; past a few masks, the rest are in a menu.
+    const CHIPS: usize = 6;
+    let chip = |app: &mut LjosApp, ui: &mut egui::Ui, i: usize| {
+        let m = &app.settings.masks[i];
+        let icon = match m.shape {
+            MaskShape::Radial { .. } => ph::CIRCLE_DASHED,
+            MaskShape::Linear { .. } => ph::GRADIENT,
+        };
         let sel = app.selected_mask == Some(i);
-        ui.horizontal(|ui| {
-            let m = &mut app.settings.masks[i];
-            let icon = match m.shape {
-                MaskShape::Radial { .. } => ph::CIRCLE_DASHED,
-                MaskShape::Linear { .. } => ph::GRADIENT,
-            };
-            ui.checkbox(&mut m.enabled, "");
-            if ui.selectable_label(sel, format!("{icon} {}", m.name)).clicked() {
-                app.selected_mask = if sel { None } else { Some(i) };
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button(ui, ph::X, "Remove").clicked() {
-                    remove = Some(i);
+        let mut text = RichText::new(format!("{icon} {}", i + 1)).size(13.0);
+        if !m.enabled {
+            text = text.color(theme::TEXT_WEAK).strikethrough();
+        }
+        let tip = format!("{}{}", m.name, if m.enabled { "" } else { " (off)" });
+        if ui.add(egui::Button::selectable(sel, text)).on_hover_text(tip).clicked() {
+            app.select_mask(if sel { None } else { Some(i) });
+        }
+    };
+    if n > 0 {
+        ui.add_space(2.0);
+    }
+    for i in 0..n.min(CHIPS) {
+        chip(app, ui, i);
+    }
+    if n > CHIPS {
+        ui.menu_button(RichText::new(format!("+{}", n - CHIPS)).size(12.5), |ui| {
+            for i in CHIPS..n {
+                let name = app.settings.masks[i].name.clone();
+                if ui.selectable_label(app.selected_mask == Some(i), name).clicked() {
+                    app.select_mask(Some(i));
+                    ui.close();
                 }
-            });
+            }
         });
     }
-    if let Some(i) = remove {
-        app.settings.masks.remove(i);
-        app.selected_mask = None;
-    }
+}
+
+/// Controls of the selected mask, shown in place of the editing panel.
+pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
     let Some(i) = app.selected_mask else { return };
+    if i >= app.settings.masks.len() {
+        app.select_mask(None);
+        return;
+    }
+    let lock = film(app);
+    let mut alt = Alt { held: ui.input(|i| i.modifiers.alt), req: None };
     let mode = app.mask_overlay_index(i).unwrap_or((0, 0));
-    let Some(m) = app.settings.masks.get_mut(i) else { return };
-    ui.add_space(4.0);
+    let mut remove = false;
+    let mut back = false;
+    ui.add_space(2.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(ph::PENCIL_SIMPLE).color(theme::TEXT_WEAK));
-        ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(ui.available_width() - 4.0));
+        if widgets::icon_button(ui, ph::ARROW_LEFT, "Back to the controls").clicked() {
+            back = true;
+        }
+        let m = &mut app.settings.masks[i];
+        let icon = match m.shape {
+            MaskShape::Radial { .. } => ph::CIRCLE_DASHED,
+            MaskShape::Linear { .. } => ph::GRADIENT,
+        };
+        ui.label(RichText::new(icon).size(16.0).color(theme::ACCENT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::icon_button(ui, ph::TRASH, "Delete this mask").clicked() {
+                remove = true;
+            }
+            let on = app.show_mask_overlay;
+            if widgets::icon_toggle(ui, on, ph::EYE, "Show the mask on the photo (or hold Alt over a slider)").clicked() {
+                app.show_mask_overlay = !on;
+            }
+            let m = &mut app.settings.masks[i];
+            let (ic, tip) = if m.enabled { (ph::TOGGLE_RIGHT, "On: click to turn the mask off") } else { (ph::TOGGLE_LEFT, "Off: click to turn the mask on") };
+            if widgets::icon_toggle(ui, m.enabled, ic, tip).clicked() {
+                m.enabled = !m.enabled;
+            }
+            ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(ui.available_width() - 4.0));
+        });
     });
+    if back {
+        app.select_mask(None);
+        return;
+    }
+    if remove {
+        app.settings.masks.remove(i);
+        app.select_mask(None);
+        return;
+    }
+    widgets::rule(ui);
+    let m = &mut app.settings.masks[i];
     let mut s = |o: SliderOut| alt.on(&o, mode);
     if let MaskShape::Radial { feather, invert, .. } = &mut m.shape {
         s(Slider::new("Feather", feather, 0.0..=100.0, 50.0).show(ui));
         ui.checkbox(invert, "Invert");
+        widgets::rule(ui);
     }
     let a = &mut m.adjust;
     s(Slider::new("Temperature", &mut a.temperature, -100.0..=100.0, 0.0).show(ui));
     s(Slider::new("Tint", &mut a.tint, -100.0..=100.0, 0.0).show(ui));
+    widgets::rule(ui);
     s(Slider::new("Exposure", &mut a.exposure, -4.0..=4.0, 0.0).decimals(2).show(ui));
     s(Slider::new("Contrast", &mut a.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Highlights", &mut a.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Shadows", &mut a.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Whites", &mut a.whites, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Blacks", &mut a.blacks, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    widgets::rule(ui);
     s(Slider::new("Texture", &mut a.texture, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Clarity", &mut a.clarity, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Dehaze", &mut a.dehaze, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Saturation", &mut a.saturation, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    app.alt_view = alt.req;
 }

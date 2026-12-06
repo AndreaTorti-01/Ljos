@@ -33,13 +33,18 @@ raw file ──rawler──▶ RawData (u16 CFA, crop, black/white, WB, matrices
   - While interacting: a `Fast` render right away. Once settled (no button down, 250 ms
     after the last edit): a `Full` job runs one tile per frame and replaces it.
   - Above 100 % the texture is magnified with nearest filtering.
-  - When zoomed, a whole-frame layer at the fit scale stays underneath the detail
-    layer, so panning never shows holes; it is refreshed when the view is quiet.
+  - A whole-frame layer at the fit scale stays underneath the detail layer at any zoom,
+    so panning or zooming out never shows holes; it is refreshed when the view is quiet,
+    and going back to Fit reuses it at once.
   - View-only changes (zoom, pan, resize) wait until the view stops moving for 140 ms;
     the old layers are drawn scaled meanwhile.
-  - The histogram is computed on the GPU (`histo`, 4 × 256 bins) from the whole-frame
-    layer.
-  - While the crop tool is active, the preview shows the full, uncropped frame.
+  - The histogram is computed on the GPU (`histo`, 4 × 256 bins) from its own `Fast`
+    render of the whole cropped frame, 512 px on the long edge, made whenever the
+    settings change. It doesn't depend on the zoom or on the full-quality refinement,
+    so it follows every edit and never jumps afterwards.
+  - While crop or straighten is active, the preview renders the full, uncropped,
+    unrotated frame; `app/crop_tool.rs` draws it turned as a textured mesh, so turning
+    needs no render.
 - **Same code for preview and export.** Export runs the same pipeline at export scale in a
   background thread with its own `Renderer`, and settings are read from the sidecar.
   Spatial parameters are fractions of the long edge or full-resolution px × scale, and
@@ -125,12 +130,15 @@ shader.
 ## App (`src/app/`)
 
 - **Modules:** `mod.rs` (state, library, undo, clipboard, keys, top bar, filmstrip),
-  `view.rs` (canvas, layers, crop and mask tools), `panels.rs` (right panel),
-  `export_ui.rs` (dialog, size estimate, export thread), `widgets.rs` (slider, histogram,
-  color wheel), `theme.rs` (fonts, colors, logo).
+  `view.rs` (canvas, layers, mask handles, pickers), `crop_tool.rs` (crop and straighten
+  interaction; its math is `src/crop.rs`), `panels.rs` (right panel, top-bar geometry and
+  mask groups, mask panel), `export_ui.rs` (export panel, size estimate, export thread),
+  `widgets.rs` (slider, histogram, color wheel), `theme.rs` (fonts, colors, logo).
+- **Right panel** is 340 px wide and not resizable. It shows the editing controls, or the
+  selected mask's controls, or the export settings.
 - **Single `LjosApp` state.** It holds the photos list, current settings plus last-saved
   copy, per-photo undo/redo stacks, the settings clipboard, the tool (`None` | `Crop` |
-  `WbPicker`), a source cache (3 `Arc<Source>`) and the `View`.
+  `Straighten` | `WbPicker` | `HslPicker`), a source cache (3 `Arc<Source>`) and the `View`.
 - **Undo.** A step is committed when the settings differ from the last step, no button
   is held and 300 ms passed since the last change (so a slider drag is one step), and
   before undo/redo, paste and photo switches. 200 steps per photo, for the session.
@@ -154,8 +162,15 @@ shader.
   exit.
 - **Preferences** live in `<config dir>/ljos/prefs.json`: export options, filmstrip
   position, interface zoom.
-- **Canvas interactions:** crop overlay (handles, move, rotate outside), mask handles, WB
-  picker, click to toggle Fit/100%, drag to pan. Handles are grabbed at the pointer *press
+- **Canvas interactions:** crop and straighten (`crop_tool.rs`: upright crop over the
+  turned photo, handles, rotation knob, line-to-level, angle dial), mask handles with
+  resize cursors, WB and HSL pickers (click, or drag a rectangle), click to toggle
+  Fit/100%, drag to pan.
+- **HSL picker.** The rectangle is rendered again without HSL points, grading, effects,
+  sharpening or film, in linear ProPhoto (`Target::Export`, 16 bit), and converted to
+  OkLCh as the HSL stage sees it. The new point sits at the mean (hue: chroma-weighted
+  circular mean) with widths of 1.5 standard deviations plus a margin, so its Gaussian
+  covers the picked colors and fades out around them. Handles are grabbed at the pointer *press
   origin*, because a drag is recognized a few px later.
 - **Display texture.** It is registered with egui as a native texture through a plain
   `Rgba8Unorm` view. egui 0.38 composites in gamma space and expects encoded values.

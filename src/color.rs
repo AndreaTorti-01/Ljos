@@ -73,6 +73,10 @@ pub fn lerp_mat(a: &Mat3, b: &Mat3, t: f64) -> Mat3 {
 
 pub const D50_XY: [f64; 2] = [0.34567, 0.35850];
 pub const D65_XY: [f64; 2] = [0.31271, 0.32902];
+/// CIE D55 (CIE 15:2004, 2° observer).
+pub const D55_XY: [f64; 2] = [0.33242, 0.34743];
+/// CIE standard illuminant A (Planckian, 2856 K).
+pub const A_XY: [f64; 2] = [0.44757, 0.40745];
 
 pub fn xy_to_xyz(xy: [f64; 2]) -> Vec3 {
     let y = xy[1].max(1e-6);

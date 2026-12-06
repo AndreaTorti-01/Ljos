@@ -11,9 +11,13 @@ the GUI runs on Xvfb.
 - tone curve: ACR3 match, monotonicity, ends
 - color: temperature/tint round trips
 - XMP: round trip, Lightroom merge preservation, rating-only writes, refusing unknown files
-- geometry: straighten inscribes and recovers; handles keep aspect and bounds; drags
-  slide along borders
-- crop dim mesh covers the outside exactly once at any angle (the old "black triangle")
+- geometry: straighten inscribes and recovers
+- crop math (`crop.rs`): corners stay inside after every operation (thousands of random
+  cases), moves and resizes slide along borders, rotation shrinks and grows back, aspect
+  locks, line-to-level angles
+- crop tool (`app/crop_tool.rs`): headless egui runs with synthetic pointer events (a
+  jump between frames gives the same result as small steps, the view stays still while
+  dragging, knob, dial, line, dimming covers the outside once)
 - presets keep geometry and reset the look; EXIF orientations (mirrored ones too)
 - tile splitting covers the rectangle
 - Gold 200 LUT sanity

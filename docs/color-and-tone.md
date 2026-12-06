@@ -11,9 +11,16 @@ This is the camera-independent reference the owner asked for: tools never see ca
   result to D50.
 - **White balance** uses DNG SDK temperature/tint semantics: the Robertson table and
   `TINT_SCALE = -3000`. That makes the Temperature/Tint numbers comparable to Lightroom's.
-  - Modes: As Shot (from the raw's pre-multipliers), Auto (from the proxy image), and
-    Custom.
-  - The picker samples a neutral from the proxy, inverts it to xy, and converts that to
+  - Modes: As Shot (from the raw's pre-multipliers), Auto (from the proxy image),
+    Daylight, Tungsten and Custom.
+  - Daylight and Tungsten are the CIE standard illuminants D55 (x 0.33242, y 0.34743)
+    and A (2856 K, x 0.44757, y 0.40745), set as exact chromaticities. A is one of the
+    two illuminants camera matrices are calibrated at. Cloudy, Shade, Flash and
+    Fluorescent are left out: those lights vary by sky, flash unit or tube, so any fixed
+    value would be a guess. The `crs:` fields store Daylight/Tungsten as Custom with
+    their temperature/tint, since Lightroom's own presets use other numbers.
+  - The picker samples a neutral from the proxy (a click: one spot; a drag: the mean of
+    a 12 × 12 grid over the rectangle), inverts it to xy, and converts that to
     temperature/tint.
   - `wb_split` (render.rs) turns a white xy into per-channel gains plus a matrix. The gains
     run before a *neutral* highlight clip at the first channel to saturate, so clipped

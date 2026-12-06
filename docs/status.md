@@ -69,6 +69,41 @@ Requested by the owner (several were session-1 proposals):
 - **Branding:** lion-of-light logo (`tools/gen_logo.py`, `assets/`), Manrope and Marcellus
   fonts (OFL), Phosphor icons, less text (no render time, no status bar).
 
+## Done (session 4, 2026-12)
+
+Requested by the owner (requirements.md, fourth session):
+
+- **Top bar.** Crop, straighten, quarter turns, aspect and crop reset sit in the middle,
+  then the mask group: add radial, add linear, one chip per mask (past six, a menu). The
+  monitor icon is gone (the detected profile is logged).
+- **Crop and straighten rewritten** by an independent agent that never saw the old code
+  (`src/crop.rs`, `src/app/crop_tool.rs`). The crop stays upright and the photo turns
+  under it as a textured mesh, so turning needs no render. Every drag is a closed-form
+  function of the press state and the current pointer, so slow frames don't change the
+  result. Resize cursors on the handles, a rotation knob above the top edge, a fine grid
+  while turning. Straighten mode (S): fine grid, a line drawn on the photo is made
+  level, and an angle dial below the photo (0.04° per px, Shift 0.004°, double-click 0).
+- **Masks.** A selected mask replaces the controls panel with its own controls (back
+  arrow, on/off, show, delete). Mask handles show move or resize cursors.
+- **Panel.** Fixed at 340 px, so nothing can widen it; the value boxes got wider, so
+  "−45.00°" or "50000 K" fit. Double-click on a slider's track or name resets it.
+  "White balance" and "Lens" are written out; "Lens corrections" and "Remove chromatic
+  aberration" checkboxes. Daylight (CIE D55) and Tungsten (CIE A) white balance.
+- **Pickers.** The white balance eyedropper takes a click or a rectangle. A new HSL
+  eyedropper makes a point from the colors inside a rectangle (docs/architecture.md).
+- **Preview.** The histogram has its own small render of the whole frame, updated on
+  every edit at any zoom, and never changes after the full-quality refinement. The
+  whole-frame layer stays under the zoomed view, so zooming out shows the photo at once.
+- **Gold 200.** Panel background (33, 29, 25) with grain at a third of its old opacity;
+  grain starts at 28.
+- **Library.** No filmstrip, panel or tools without a photo. The vertical wheel scrolls
+  the bottom filmstrip.
+- **Export** is a panel in place of the controls. If a file with the export's name
+  exists, a prompt lists it: Replace (atomic, temp file then rename), Keep both (free
+  name) or Cancel. Opened paths are made absolute.
+- **Windows.** GUI subsystem (no console); `ljos render` and `ljos settings` attach to
+  the terminal they're run from. `build.rs` embeds `assets/ljos.ico` (from the logo).
+
 ## Known issues / next technical work
 
 - **Full-quality preview cost.** At fit, a full-quality render processes the whole sensor
@@ -115,6 +150,18 @@ Requested by the owner (several were session-1 proposals):
   interop, and only Ljós's own `crs:` keys are ever replaced.
 - **Glow** moved from a display-referred screen blend to scene-linear halation, calibrated
   to spektrafilm.
+- **Session 4 choices** (revisit if wrong):
+  - No auto straighten. Horizon and line detectors (Hough or LSD with vanishing points,
+    as in Lightroom's Upright) fail on photos without strong straight lines (portraits,
+    foliage, the bench sample) and are fooled by deliberately slanted lines, so it
+    misses the "extremely reliable" bar.
+  - White balance presets: only Daylight = CIE D55 and Tungsten = CIE A, which are
+    exact chromaticities. Cloudy, Shade, Flash and Fluorescent vary with the light
+    source, so they'd be approximations.
+  - Single-file export on Windows: not reproduced on Linux, where it works with
+    absolute and relative paths. Opened paths are now absolute and the export moved to
+    the new panel; to confirm on Windows.
+  - The center tool group re-centers when masks are added.
 - **Session 2 choices made without asking** (the owner was away; revisit if wrong):
   - Sidecar name `<stem>.xmp2`; crop in `ljos:` fields, not `crs:` (Lightroom would then
     apply a crop Ljós computed differently).
@@ -122,7 +169,7 @@ Requested by the owner (several were session-1 proposals):
     applied); Auto and Gold 200 turn on lens + CA correction, sharpening 40 and auto NR.
   - Gold 200 also sets auto exposure (metering only; the film curve does the tones).
   - Presets and paste keep the crop and rotation; presets also keep masks.
-  - Grain stays at the film's 42 when re-applying Gold 200; double-click resets to it.
+  - Grain stays at the film's 28 (42 until session 4) when re-applying Gold 200; double-click resets to it.
   - Gold 200 zeroes the mask adjustments it locks (keeps mask exposure and WB).
   - Paste keeps the target's lens choice. The first `.xmp2` of a photo with an Adobe
     `.xmp` starts from its edits and rating (the `.xmp` itself is never written).

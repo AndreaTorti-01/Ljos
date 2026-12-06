@@ -107,3 +107,29 @@ The owner asked for these (several were first-session proposals):
 - **Branding:** a lion with light, tied to the Ljós name, as logo; a more creative font;
   icons instead of text where they fit; no unnecessary text (render time and the like).
 - **Process:** when the owner is away, no stopping for questions; list them at the end.
+
+## Added in the fourth session
+
+- **Top bar:** crop and straighten centered in its empty middle; straighten is a button
+  that enters a straighten mode with a much finer control and a fine grid. Auto
+  straighten only if an algorithm is extremely reliable, otherwise not at all. Mask
+  management moves to the top bar; a selected mask replaces the controls panel with its
+  own controls until it is deselected or deleted. No monitor icon.
+- **Crop:** proper system cursors over the handles (and over mask handles); a handle at
+  the top that suggests straightening; no broken or choppy behavior when moving,
+  touching borders, rotating or resizing (rewritten independently of the old code).
+- **Panel:** fixed width (no resizing, no slider that resizes it); double-click on a
+  control resets it; "White balance" written out instead of an icon, no lens icon;
+  clearer wording than "Fringing"; Daylight, Tungsten and the like in the white balance
+  menu only where they are physically exact, not approximations; a rectangle for the
+  white balance eyedropper; an HSL eyedropper that picks the colors in a rectangle with
+  a smooth Gaussian falloff (the advanced controls stay).
+- **Preview:** the histogram follows every edit at any zoom and doesn't jump half a
+  second later; zooming out shows the whole photo right away.
+- **Gold 200:** a darker panel background with subtler grain; grain starts at 28.
+- **Library:** no controls or filmstrip without a photo; the vertical wheel scrolls the
+  filmstrip in both positions.
+- **Export:** works with a single opened file; settings integrated in the app instead
+  of a popup; a prompt before replacing an existing file.
+- **Windows:** no console window behind the app; the executable has the Ljós icon.
+

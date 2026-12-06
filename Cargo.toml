@@ -31,8 +31,12 @@ flate2 = "1"
 serde_json = "1.0.154"
 egui-phosphor = { version = "0.15", features = ["regular", "fill"] }
 
+[build-dependencies]
+# Embeds the icon in the Windows executable (does nothing on other targets).
+winresource = "0.1"
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_ColorSystem", "Win32_System_Console"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 x11rb = "0.13"
