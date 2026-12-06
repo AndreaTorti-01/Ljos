@@ -73,6 +73,11 @@ pub fn lerp_mat(a: &Mat3, b: &Mat3, t: f64) -> Mat3 {
 
 pub const D50_XY: [f64; 2] = [0.34567, 0.35850];
 pub const D65_XY: [f64; 2] = [0.31271, 0.32902];
+/// CIE D65 as an illuminant (CIE 15:2004, 2° observer). `D65_XY` is the sRGB
+/// specification's rounded white point.
+pub const D65_CIE_XY: [f64; 2] = [0.31272, 0.32903];
+/// CIE D75 (CIE 15:2004, 2° observer).
+pub const D75_XY: [f64; 2] = [0.29902, 0.31485];
 /// CIE D55 (CIE 15:2004, 2° observer).
 pub const D55_XY: [f64; 2] = [0.33242, 0.34743];
 /// CIE standard illuminant A (Planckian, 2856 K).
@@ -387,6 +392,21 @@ impl OutputTransform {
         t.icc = bytes;
         Ok(t)
     }
+}
+
+/// The description tag of an ICC profile (its human-readable name), if it has one.
+pub fn icc_description(bytes: &[u8]) -> Option<String> {
+    let p = moxcms::ColorProfile::new_from_slice(bytes).ok()?;
+    let s = match p.description? {
+        moxcms::ProfileText::PlainString(s) => s,
+        moxcms::ProfileText::Localizable(v) => {
+            let en = v.iter().find(|l| l.language.eq_ignore_ascii_case("en")).or(v.first())?;
+            en.value.clone()
+        }
+        moxcms::ProfileText::Description(d) => if d.unicode_string.trim().is_empty() { d.ascii_string } else { d.unicode_string },
+    };
+    let s = s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string();
+    (!s.is_empty()).then_some(s)
 }
 
 #[cfg(test)]

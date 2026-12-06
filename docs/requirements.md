@@ -148,3 +148,14 @@ The owner asked for these (several were first-session proposals):
   corrections and chromatic aberration checkboxes go below the lens.
 - **Panel order:** white balance, tone, presence (texture, clarity…), sharpening and
   noise, effects, color grading, HSL, lens corrections.
+
+## Added in the sixth session
+
+- **White balance:** more presets, only light sources with a fixed, known color.
+- **Panel:** nothing may overflow the controls panel on either side, ever.
+- **Filmstrip** resizable within sensible limits.
+- **Top bar** wraps into two rows when the window is too narrow, so nothing overlaps.
+- **Tone sliders** move at about the temperature slider's pace, with decimals.
+- **The film lock state** is saved in the `.xmp2` sidecar.
+- **No logo** in the corner; a small indicator of the detected monitor color space, or a
+  discreet warning when there is none.

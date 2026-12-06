@@ -24,6 +24,7 @@ pub struct Slider<'a> {
     suffix: &'a str,
     locked: bool,
     logarithmic: bool,
+    fine: bool,
 }
 
 pub struct SliderOut {
@@ -52,15 +53,22 @@ pub fn slider_step(decimals: usize) -> f64 {
     10f64.powi(-(decimals as i32))
 }
 
-/// Value after `steps` steps from `start`. Linear sliders move by `step`; logarithmic ones
-/// by a constant ratio, the one that is one `step` at the low end of the range.
-fn stepped(start: f32, steps: f64, lo: f32, hi: f32, step: f64, log: bool) -> f32 {
+/// Mouse counts across the whole temperature slider (2000–50000 K, 1 K per count at
+/// 2000 K): the pace `Slider::fine` sliders move at.
+pub fn temperature_counts() -> f64 {
+    (50000f64 / 2000.0).ln() / (1.0 + 1.0 / 2000.0f64).ln()
+}
+
+/// Value after `steps` counts from `start`, on the `grid` of shown values. Linear
+/// sliders move by `step` per count; logarithmic ones by a constant ratio, the one that
+/// is one `step` at the low end of the range.
+fn stepped(start: f32, steps: f64, lo: f32, hi: f32, step: f64, grid: f64, log: bool) -> f32 {
     let v = if log {
         start as f64 * (1.0 + step / lo as f64).powf(steps)
     } else {
         start as f64 + steps * step
     };
-    let v = (v / step).round() * step;
+    let v = (v / grid).round() * grid;
     (v as f32).clamp(lo, hi)
 }
 
@@ -77,7 +85,7 @@ fn step_limits(start: f32, lo: f32, hi: f32, step: f64, log: bool) -> (f64, f64)
 /// The track: rail, fill up to the handle, handle. Returns the response and whether
 /// the value changed.
 #[allow(clippy::too_many_arguments)]
-fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
+fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
     let h = ui.spacing().interact_size.y;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click_and_drag());
     let radius = h / 2.5;
@@ -113,7 +121,7 @@ fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, log: bool,
                 st.moved = true;
                 let (a, b) = step_limits(st.start, lo, hi, step, log);
                 st.steps = (st.steps + d).clamp(a.min(b), a.max(b));
-                let nv = stepped(st.start, st.steps, lo, hi, step, log);
+                let nv = stepped(st.start, st.steps, lo, hi, step, grid, log);
                 if nv != *v {
                     *v = nv;
                     changed = true;
@@ -152,7 +160,7 @@ fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, log: bool,
 
 impl<'a> Slider<'a> {
     pub fn new(label: &'a str, v: &'a mut f32, range: std::ops::RangeInclusive<f32>, default: f32) -> Self {
-        Self { label, v, range, default, secondary: false, decimals: 0, suffix: "", locked: false, logarithmic: false }
+        Self { label, v, range, default, secondary: false, decimals: 0, suffix: "", locked: false, logarithmic: false, fine: false }
     }
     pub fn secondary(mut self) -> Self {
         self.secondary = true;
@@ -174,11 +182,18 @@ impl<'a> Slider<'a> {
         self.logarithmic = true;
         self
     }
+    /// Drags at the temperature slider's pace (the whole range in about 6400 counts),
+    /// finer than one shown step per count.
+    pub fn fine(mut self) -> Self {
+        self.fine = true;
+        self
+    }
 
     pub fn show(self, ui: &mut egui::Ui) -> SliderOut {
-        let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic } = self;
+        let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic, fine } = self;
         let (lo, hi) = (*range.start(), *range.end());
-        let step = slider_step(decimals);
+        let grid = slider_step(decimals);
+        let step = if fine { (hi - lo) as f64 / temperature_counts() } else { grid };
         let r = ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 let label_w = 92.0;
@@ -208,7 +223,7 @@ impl<'a> Slider<'a> {
                 // Track.
                 let w = (ui.available_width() - 70.0).max(60.0);
                 let fill = if secondary { Color32::from_rgb(92, 76, 56) } else { ui.visuals().selection.bg_fill };
-                let (mut resp, moved) = track(ui, v, lo, hi, step, logarithmic, w, if secondary { 3.0 } else { 5.0 }, fill);
+                let (mut resp, moved) = track(ui, v, lo, hi, step, grid, logarithmic, w, if secondary { 3.0 } else { 5.0 }, fill);
                 changed |= moved;
                 let track_hover = resp.hovered();
                 if resp.double_clicked() {
@@ -458,15 +473,21 @@ mod tests {
         assert_eq!(slider_step(0), 1.0);
         assert!((slider_step(2) - 0.01).abs() < 1e-12);
         // One count = one step; the result stays on the step grid and in the range.
-        assert_eq!(stepped(10.0, 3.0, 0.0, 100.0, 1.0, false), 13.0);
-        assert_eq!(stepped(0.37, -1.0, -5.0, 5.0, 0.01, false), 0.36);
-        assert_eq!(stepped(99.0, 5.0, 0.0, 100.0, 1.0, false), 100.0);
+        assert_eq!(stepped(10.0, 3.0, 0.0, 100.0, 1.0, 1.0, false), 13.0);
+        assert_eq!(stepped(0.37, -1.0, -5.0, 5.0, 0.01, 0.01, false), 0.36);
+        assert_eq!(stepped(99.0, 5.0, 0.0, 100.0, 1.0, 1.0, false), 100.0);
         // Logarithmic: one step at the low end is one unit.
-        assert_eq!(stepped(2000.0, 1.0, 2000.0, 50000.0, 1.0, true), 2001.0);
+        assert_eq!(stepped(2000.0, 1.0, 2000.0, 50000.0, 1.0, 1.0, true), 2001.0);
         let (a, b) = step_limits(5000.0, 2000.0, 50000.0, 1.0, true);
-        assert_eq!(stepped(5000.0, a, 2000.0, 50000.0, 1.0, true), 2000.0);
-        assert_eq!(stepped(5000.0, b, 2000.0, 50000.0, 1.0, true), 50000.0);
+        assert_eq!(stepped(5000.0, a, 2000.0, 50000.0, 1.0, 1.0, true), 2000.0);
+        assert_eq!(stepped(5000.0, b, 2000.0, 50000.0, 1.0, 1.0, true), 50000.0);
         let (a, b) = step_limits(20.0, 0.0, 100.0, 1.0, false);
         assert_eq!((a, b), (-20.0, 80.0));
+        // Fine: -100..100 at the temperature's pace, shown to 0.1.
+        let n = temperature_counts();
+        assert!((6400.0..6500.0).contains(&n));
+        let step = 200.0 / n;
+        assert_eq!(stepped(0.0, 10.0, -100.0, 100.0, step, 0.1, false), 0.3);
+        assert_eq!(stepped(0.0, n, -100.0, 100.0, step, 0.1, false), 100.0);
     }
 }

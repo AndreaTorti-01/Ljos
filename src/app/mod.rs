@@ -38,11 +38,19 @@ pub struct Prefs {
     pub filmstrip_left: bool,
     /// Interface zoom (1 = normal).
     pub ui_zoom: f32,
+    /// Filmstrip height at the bottom and width on the left (points; resizable).
+    pub filmstrip_h: f32,
+    pub filmstrip_w: f32,
 }
+
+/// Filmstrip size limits: small enough to recognize a photo, large enough to compare a
+/// few, never more than a third of a 1080 px tall window.
+const FILMSTRIP_H: (f32, f32) = (70.0, 260.0);
+const FILMSTRIP_W: (f32, f32) = (100.0, 360.0);
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0 }
+        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0, filmstrip_h: 100.0, filmstrip_w: 150.0 }
     }
 }
 
@@ -115,6 +123,8 @@ fn look(s: &Settings) -> Settings {
     l.masks.clear();
     l.optics.lens_override.clear();
     l.preset = Preset::Custom;
+    // Opening the lock changes nothing in the picture.
+    l.film_unlocked = false;
     l
 }
 
@@ -132,6 +142,16 @@ fn film_look(s: &Settings) -> Settings {
         (de.vignette_amount, de.vignette_midpoint, de.vignette_roundness, de.vignette_feather, de.vignette_highlights);
     (e.grain_amount, e.grain_size, e.grain_roughness, e.grain_color) = (de.grain_amount, de.grain_size, de.grain_roughness, de.grain_color);
     l
+}
+
+/// What the preview is converted for.
+enum Monitor {
+    /// A detected profile: its description (or where it came from) and its source.
+    Profile { label: String, source: String },
+    /// No profile found: sRGB is assumed.
+    None,
+    /// A profile was found but can't be used (the reason).
+    Unusable(String),
 }
 
 pub struct LjosApp {
@@ -170,6 +190,9 @@ pub struct LjosApp {
     crop: crop_tool::CropTool,
     /// Width of the centered tool group of the top bar (measured the frame before).
     tools_w: f32,
+    /// Widths of the top bar's left and right groups (measured the frame before).
+    left_w: f32,
+    right_w: f32,
     /// The current sidecar could not be read: do not overwrite it.
     sidecar_locked: bool,
     pub selected_mask: Option<usize>,
@@ -181,14 +204,14 @@ pub struct LjosApp {
     pub alt_view: Option<(u32, u32)>,
     /// A preset was applied this frame (the look changed but is not "Custom").
     pub preset_applied: bool,
-    /// The film look's locked controls were unlocked (until the next preset or photo).
-    pub film_unlocked: bool,
     /// Counts jumps of `settings` that are not edits (photo switch, undo, redo, paste).
     jumps: u64,
     status: String,
     status_time: Instant,
     export: export_ui::ExportUi,
     logo: Option<egui::TextureHandle>,
+    /// The monitor profile in use, for the top bar's indicator.
+    monitor: Monitor,
     grain: egui::TextureHandle,
 }
 
@@ -223,15 +246,22 @@ impl LjosApp {
         let prefs = Prefs::load();
         ctx.set_zoom_factor(prefs.ui_zoom.clamp(0.75, 2.0));
         let mut status = String::new();
-        let (display, display_name) = match crate::display_icc::detect() {
-            Some(d) => match OutputTransform::from_icc_bytes(d.icc, &d.source) {
-                Ok(t) => (t, Some(d.source)),
-                Err(e) => {
-                    status = format!("Monitor profile {} not usable ({e:#}); assuming sRGB", d.source);
-                    (OutputTransform::standard(OutputSpace::Srgb), None)
+        let (display, display_name, monitor) = match crate::display_icc::detect() {
+            Some(d) => {
+                let desc = crate::color::icc_description(&d.icc);
+                match OutputTransform::from_icc_bytes(d.icc, &d.source) {
+                    Ok(t) => {
+                        let label = desc.unwrap_or_else(|| d.source.clone());
+                        (t, Some(d.source.clone()), Monitor::Profile { label, source: d.source })
+                    }
+                    Err(e) => {
+                        let why = format!("The monitor profile ({}) can't be used: {e:#}. The preview assumes sRGB.", d.source);
+                        status = why.clone();
+                        (OutputTransform::standard(OutputSpace::Srgb), None, Monitor::Unusable(why))
+                    }
                 }
-            },
-            None => (OutputTransform::standard(OutputSpace::Srgb), None),
+            }
+            None => (OutputTransform::standard(OutputSpace::Srgb), None, Monitor::None),
         };
         match &display_name {
             Some(n) => log::info!("monitor profile: {n}"),
@@ -266,6 +296,8 @@ impl LjosApp {
             view: view::View::default(),
             tool: Tool::None,
             tools_w: 0.0,
+            left_w: 0.0,
+            right_w: 0.0,
             crop: crop_tool::CropTool::new(),
             sidecar_locked: false,
             selected_mask: None,
@@ -274,12 +306,12 @@ impl LjosApp {
             show_mask_overlay: false,
             alt_view: None,
             preset_applied: false,
-            film_unlocked: false,
             jumps: 0,
             status,
             status_time: Instant::now(),
             export: export_ui::ExportUi::new(gpu),
             logo: theme::logo_texture(&ctx),
+            monitor,
             grain: theme::grain_texture(&ctx),
             ctx,
         };
@@ -354,7 +386,6 @@ impl LjosApp {
         self.selected_mask = None;
         self.selected_hsl = None;
         self.hsl_show = None;
-        self.film_unlocked = false;
         if matches!(self.tool, Tool::WbPicker | Tool::HslPicker) {
             self.tool = Tool::None;
         }
@@ -693,17 +724,28 @@ impl LjosApp {
 
     // ---- Chrome ------------------------------------------------------------------
 
+    /// Whether the top bar needs two rows: the centered tools would touch the left or
+    /// right group (widths measured the frame before).
+    fn top_two_rows(&self, width: f32) -> bool {
+        let gap = 16.0;
+        self.current.is_some() && self.tools_w * 0.5 + self.left_w.max(self.right_w) + gap > width * 0.5
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
-        let bar = ui.max_rect();
+        let full = ui.max_rect();
+        // Too narrow for one row: the centered tools go to a second row.
+        let two = self.top_two_rows(full.width());
+        let (bar, tools_row) = if two {
+            let h = full.height() * 0.5;
+            (Rect::from_min_size(full.min, Vec2::new(full.width(), h)), Rect::from_min_size(full.min + Vec2::new(0.0, h), Vec2::new(full.width(), h)))
+        } else {
+            (full, full)
+        };
         let has = self.current.is_some();
         let row = |l: egui::Layout| egui::UiBuilder::new().max_rect(bar).layout(l);
         // Left: library, history, clipboard, view.
-        ui.scope_builder(row(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            if let Some(l) = &self.logo {
-                ui.add(egui::Image::new(l).fit_to_exact_size(Vec2::splat(26.0)));
-            }
-            ui.label(egui::RichText::new("Ljós").font(egui::FontId::new(21.0, theme::brand())).color(theme::ACCENT));
-            ui.add_space(14.0);
+        let lw = ui.scope_builder(row(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
+            ui.add_space(4.0);
             if widgets::icon_button(ui, ph::FOLDER_OPEN, "Open a folder").clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
             {
@@ -757,9 +799,12 @@ impl LjosApp {
             if self.source().is_some() {
                 ui.label(egui::RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).color(theme::TEXT_WEAK).size(11.5));
             }
-        });
+        })
+        .response
+        .rect
+        .width();
         // Right: export and interface options.
-        ui.scope_builder(row(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+        let rw = ui.scope_builder(row(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.add_space(4.0);
             if has {
                 self.export.button(ui);
@@ -771,6 +816,8 @@ impl LjosApp {
                 ui.ctx().set_zoom_factor(self.prefs.ui_zoom);
                 self.prefs.save();
             }
+            ui.add_space(6.0);
+            self.monitor_indicator(ui);
             let left = self.prefs.filmstrip_left;
             let (icon, tip) = if left { (ph::ROWS, "Filmstrip at the bottom") } else { (ph::COLUMNS, "Filmstrip on the left") };
             if has && widgets::icon_button(ui, icon, tip).clicked() {
@@ -778,10 +825,18 @@ impl LjosApp {
                 self.scroll_to_current = true;
                 self.prefs.save();
             }
-        });
+        })
+        .response
+        .rect
+        .width();
+        if (lw - self.left_w).abs() > 0.5 || (rw - self.right_w).abs() > 0.5 {
+            self.left_w = lw;
+            self.right_w = rw;
+            ui.ctx().request_discard("top bar width");
+        }
         // Center: crop and straighten, masks.
         if has && self.source().is_some() {
-            let r = Rect::from_center_size(bar.center(), Vec2::new(self.tools_w.max(10.0), bar.height()));
+            let r = Rect::from_center_size(tools_row.center(), Vec2::new(self.tools_w.max(10.0), tools_row.height()));
             let w = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                     panels::geometry_bar(self, ui);
@@ -795,6 +850,24 @@ impl LjosApp {
                 ui.ctx().request_discard("top bar width");
             }
         }
+    }
+
+    /// The monitor color space the preview is converted for, or a discreet warning.
+    fn monitor_indicator(&self, ui: &mut egui::Ui) {
+        let (text, color, tip) = match &self.monitor {
+            Monitor::Profile { label, source } => {
+                // Short enough for the bar; the tooltip has it all.
+                let short: String = if label.chars().count() > 22 { format!("{}…", label.chars().take(21).collect::<String>()) } else { label.clone() };
+                (format!("{} {short}", ph::MONITOR), theme::TEXT_WEAK, format!("Monitor profile: {label}\nFrom: {source}\nThe preview is converted to it."))
+            }
+            Monitor::None => (
+                format!("{} sRGB", ph::WARNING_CIRCLE),
+                Color32::from_rgb(196, 150, 80),
+                "No monitor profile found: the preview assumes an sRGB monitor.\nSet a profile for this monitor in the system's color settings, then restart Ljós.".to_string(),
+            ),
+            Monitor::Unusable(why) => (format!("{} sRGB", ph::WARNING_CIRCLE), Color32::from_rgb(196, 150, 80), why.clone()),
+        };
+        ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).selectable(false)).on_hover_text(tip);
     }
 
     fn filmstrip(&mut self, ui: &mut egui::Ui, vertical: bool) {
@@ -920,13 +993,27 @@ impl eframe::App for LjosApp {
         let jumps = self.jumps;
         self.preset_applied = false;
 
-        egui::Panel::top("top").exact_size(40.0).show(ui, |ui| self.top_bar(ui));
+        let two = self.top_two_rows(ui.max_rect().width());
+        egui::Panel::top("top").exact_size(if two { 80.0 } else { 40.0 }).show(ui, |ui| self.top_bar(ui));
         let has = self.current.is_some();
         if has {
+            // Resizable within limits; the size is kept in the preferences.
             if self.prefs.filmstrip_left {
-                egui::Panel::left("filmstrip").resizable(false).exact_size(150.0).show(ui, |ui| self.filmstrip(ui, true));
+                let (lo, hi) = FILMSTRIP_W;
+                let r = egui::Panel::left("filmstrip")
+                    .resizable(true)
+                    .default_size(self.prefs.filmstrip_w.clamp(lo, hi))
+                    .size_range(lo..=hi)
+                    .show(ui, |ui| self.filmstrip(ui, true));
+                self.prefs.filmstrip_w = r.response.rect.width().round().clamp(lo, hi);
             } else {
-                egui::Panel::bottom("filmstrip").resizable(false).exact_size(100.0).show(ui, |ui| self.filmstrip(ui, false));
+                let (lo, hi) = FILMSTRIP_H;
+                let r = egui::Panel::bottom("filmstrip")
+                    .resizable(true)
+                    .default_size(self.prefs.filmstrip_h.clamp(lo, hi))
+                    .size_range(lo..=hi)
+                    .show(ui, |ui| self.filmstrip(ui, false));
+                self.prefs.filmstrip_h = r.response.rect.height().round().clamp(lo, hi);
             }
         } else {
             self.export.close();
@@ -956,6 +1043,11 @@ impl eframe::App for LjosApp {
                         panels::mask_panel(self, ui);
                     } else {
                         panels::edit_panels(self, ui);
+                    }
+                    // Nothing may be wider than the panel: catch a row that is.
+                    let (used, room) = (ui.min_rect(), ui.max_rect());
+                    if used.left() < room.left() - 0.5 || used.right() > room.right() + 0.5 {
+                        log::warn!("panel content overflows: used x {:.0}..{:.0}, room {:.0}..{:.0}", used.left(), used.right(), room.left(), room.right());
                     }
                 });
             });
@@ -1009,7 +1101,8 @@ pub fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 }
 
 pub fn run(inputs: Vec<PathBuf>) -> anyhow::Result<()> {
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_title("Ljós");
+    // The minimum leaves room for the panel, a filmstrip and the photo.
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_min_inner_size([900.0, 600.0]).with_title("Ljós");
     if let Some(icon) = theme::icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }

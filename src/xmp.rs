@@ -62,16 +62,14 @@ fn crs_fields(s: &Settings) -> Vec<(&'static str, String)> {
                 WbMode::Auto => "Auto",
                 // Lightroom's own Daylight/Tungsten presets are other values: write
                 // the exact illuminant as a custom white balance.
-                WbMode::Custom | WbMode::Daylight | WbMode::Tungsten => "Custom",
+                _ => "Custom",
             }
             .into(),
         ),
     ];
     let fixed = match b.wb_mode {
         WbMode::Custom => Some((b.temperature as f64, b.tint as f64)),
-        WbMode::Daylight => Some(crate::color::xy_to_temp_tint(crate::color::D55_XY)),
-        WbMode::Tungsten => Some(crate::color::xy_to_temp_tint(crate::color::A_XY)),
-        _ => None,
+        m => m.illuminant_xy().map(crate::color::xy_to_temp_tint),
     };
     if let Some((t, ti)) = fixed {
         v.push(("Temperature", f((t as f32).round())));
@@ -79,11 +77,11 @@ fn crs_fields(s: &Settings) -> Vec<(&'static str, String)> {
     }
     v.extend([
         ("Exposure2012", signed(b.exposure)),
-        ("Contrast2012", signed(b.contrast)),
-        ("Highlights2012", signed(b.highlights)),
-        ("Shadows2012", signed(b.shadows)),
-        ("Whites2012", signed(b.whites)),
-        ("Blacks2012", signed(b.blacks)),
+        ("Contrast2012", signed(b.contrast.round())),
+        ("Highlights2012", signed(b.highlights.round())),
+        ("Shadows2012", signed(b.shadows.round())),
+        ("Whites2012", signed(b.whites.round())),
+        ("Blacks2012", signed(b.blacks.round())),
         ("Texture", signed(b.texture)),
         ("Clarity2012", signed(b.clarity)),
         ("Dehaze", signed(b.dehaze)),

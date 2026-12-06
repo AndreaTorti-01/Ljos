@@ -100,7 +100,7 @@ fn film(app: &LjosApp) -> bool {
 
 /// The controls that would leave the film look are locked (the lock was not opened).
 fn locked(app: &LjosApp) -> bool {
-    film(app) && !app.film_unlocked
+    film(app) && !app.settings.film_unlocked
 }
 
 const LOCK_TIP_CLOSED: &str = "Locked: these controls would leave the film look. Click to unlock them all.";
@@ -108,9 +108,9 @@ const LOCK_TIP_OPEN: &str = "Unlocked: these controls change the film look. Clic
 
 /// The rule between the film look's free and locked controls, with its lock.
 fn film_lock(app: &mut LjosApp, ui: &mut egui::Ui) {
-    let tip = if app.film_unlocked { LOCK_TIP_OPEN } else { LOCK_TIP_CLOSED };
-    if widgets::lock_rule(ui, !app.film_unlocked, tip).clicked() {
-        app.film_unlocked = !app.film_unlocked;
+    let tip = if app.settings.film_unlocked { LOCK_TIP_OPEN } else { LOCK_TIP_CLOSED };
+    if widgets::lock_rule(ui, !app.settings.film_unlocked, tip).clicked() {
+        app.settings.film_unlocked = !app.settings.film_unlocked;
     }
 }
 
@@ -153,7 +153,6 @@ fn presets(app: &mut LjosApp, ui: &mut egui::Ui) {
             if ui.add(egui::Button::selectable(on, text)).on_hover_text(tip).clicked() {
                 app.settings = crate::presets::apply(p, src.as_deref(), &app.settings);
                 app.preset_applied = true;
-                app.film_unlocked = false;
                 app.selected_hsl = None;
                 app.hsl_show = None;
             }
@@ -174,20 +173,26 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
             WbMode::AsShot => "As shot",
             WbMode::Auto => "Auto",
             WbMode::Custom => "Custom",
-            WbMode::Daylight => "Daylight",
+            WbMode::Daylight => "Daylight D55",
             WbMode::Tungsten => "Tungsten",
+            WbMode::D50 => "Daylight D50",
+            WbMode::D65 => "Daylight D65",
+            WbMode::D75 => "Daylight D75",
         };
         let tip = |m: WbMode| match m {
             WbMode::AsShot => "As set in the camera",
             WbMode::Auto => "Estimated from the photo",
-            WbMode::Daylight => "CIE standard illuminant D55 (5500 K daylight)",
-            WbMode::Tungsten => "CIE standard illuminant A (2856 K incandescent light)",
+            WbMode::Daylight => "CIE illuminant D55: daylight, 5503 K",
+            WbMode::Tungsten => "CIE standard illuminant A: incandescent light, 2856 K",
+            WbMode::D50 => "CIE illuminant D50: daylight, 5003 K",
+            WbMode::D65 => "CIE standard illuminant D65: average daylight, 6504 K",
+            WbMode::D75 => "CIE illuminant D75: north sky daylight, 7504 K",
             WbMode::Custom => "",
         };
         ui.add_sized([92.0, 18.0], egui::Label::new(RichText::new("White balance").color(theme::TEXT)));
         egui::ComboBox::from_id_salt("wb").width(110.0).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
             // Custom is where the sliders and the eyedropper lead, not a choice.
-            for m in [WbMode::AsShot, WbMode::Auto, WbMode::Daylight, WbMode::Tungsten] {
+            for m in [WbMode::AsShot, WbMode::Auto, WbMode::Tungsten, WbMode::D50, WbMode::Daylight, WbMode::D65, WbMode::D75] {
                 ui.selectable_value(&mut b.wb_mode, m, label(m)).on_hover_text(tip(m));
             }
         });
@@ -226,21 +231,21 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
 
 fn exposure(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
     let b = &mut app.settings.basic;
-    let o = Slider::new("Exposure", &mut b.exposure, -5.0..=5.0, 0.0).decimals(2).show(ui);
+    let o = Slider::new("Exposure", &mut b.exposure, -5.0..=5.0, 0.0).decimals(2).fine().show(ui);
     alt.on(&o, HIGHLIGHTS);
 }
 
 fn tone(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
     let lock = locked(app);
     let b = &mut app.settings.basic;
-    Slider::new("Contrast", &mut b.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui);
-    let o = Slider::new("Highlights", &mut b.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    Slider::new("Contrast", &mut b.contrast, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui);
+    let o = Slider::new("Highlights", &mut b.highlights, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui);
     alt.on(&o, HIGHLIGHTS);
-    let o = Slider::new("Shadows", &mut b.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    let o = Slider::new("Shadows", &mut b.shadows, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui);
     alt.on(&o, SHADOWS);
-    let o = Slider::new("Whites", &mut b.whites, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    let o = Slider::new("Whites", &mut b.whites, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui);
     alt.on(&o, HIGHLIGHTS);
-    let o = Slider::new("Blacks", &mut b.blacks, -100.0..=100.0, 0.0).locked(lock).show(ui);
+    let o = Slider::new("Blacks", &mut b.blacks, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui);
     alt.on(&o, SHADOWS);
 }
 
@@ -605,7 +610,7 @@ pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
         return;
     }
     let is_film = film(app);
-    let mut unlocked = app.film_unlocked;
+    let mut unlocked = app.settings.film_unlocked;
     let mut alt = Alt { held: ui.input(|i| i.modifiers.alt), req: None };
     let mode = app.mask_overlay_index(i).unwrap_or((0, 0));
     let mut remove = false;
@@ -658,7 +663,7 @@ pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
     s(Slider::new("Temperature", &mut a.temperature, -100.0..=100.0, 0.0).show(ui));
     s(Slider::new("Tint", &mut a.tint, -100.0..=100.0, 0.0).show(ui));
     widgets::rule(ui);
-    s(Slider::new("Exposure", &mut a.exposure, -4.0..=4.0, 0.0).decimals(2).show(ui));
+    s(Slider::new("Exposure", &mut a.exposure, -4.0..=4.0, 0.0).decimals(2).fine().show(ui));
     if is_film {
         let tip = if unlocked { LOCK_TIP_OPEN } else { LOCK_TIP_CLOSED };
         if widgets::lock_rule(ui, !unlocked, tip).clicked() {
@@ -666,16 +671,16 @@ pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
         }
     }
     let lock = is_film && !unlocked;
-    s(Slider::new("Contrast", &mut a.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui));
-    s(Slider::new("Highlights", &mut a.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui));
-    s(Slider::new("Shadows", &mut a.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui));
-    s(Slider::new("Whites", &mut a.whites, -100.0..=100.0, 0.0).locked(lock).show(ui));
-    s(Slider::new("Blacks", &mut a.blacks, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    s(Slider::new("Contrast", &mut a.contrast, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui));
+    s(Slider::new("Highlights", &mut a.highlights, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui));
+    s(Slider::new("Shadows", &mut a.shadows, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui));
+    s(Slider::new("Whites", &mut a.whites, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui));
+    s(Slider::new("Blacks", &mut a.blacks, -100.0..=100.0, 0.0).decimals(1).fine().locked(lock).show(ui));
     widgets::rule(ui);
     s(Slider::new("Texture", &mut a.texture, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Clarity", &mut a.clarity, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Dehaze", &mut a.dehaze, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Saturation", &mut a.saturation, -100.0..=100.0, 0.0).locked(lock).show(ui));
-    app.film_unlocked = unlocked;
+    app.settings.film_unlocked = unlocked;
     app.alt_view = alt.req;
 }

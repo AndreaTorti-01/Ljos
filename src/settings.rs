@@ -13,6 +13,27 @@ pub enum WbMode {
     Daylight,
     /// CIE standard illuminant A (incandescent tungsten, 2856 K).
     Tungsten,
+    /// CIE illuminant D50 (daylight, about 5000 K).
+    D50,
+    /// CIE standard illuminant D65 (daylight, about 6500 K).
+    D65,
+    /// CIE illuminant D75 (north sky daylight, about 7500 K).
+    D75,
+}
+
+impl WbMode {
+    /// The chromaticity of a fixed illuminant (None for as shot, auto and custom).
+    pub fn illuminant_xy(self) -> Option<[f64; 2]> {
+        use crate::color as c;
+        match self {
+            WbMode::Daylight => Some(c::D55_XY),
+            WbMode::Tungsten => Some(c::A_XY),
+            WbMode::D50 => Some(c::D50_XY),
+            WbMode::D65 => Some(c::D65_CIE_XY),
+            WbMode::D75 => Some(c::D75_XY),
+            WbMode::AsShot | WbMode::Auto | WbMode::Custom => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -290,6 +311,8 @@ pub struct Settings {
     pub effects: Effects,
     pub geometry: Geometry,
     pub masks: Vec<Mask>,
+    /// The film look's lock was opened: its locked controls are editable.
+    pub film_unlocked: bool,
 }
 
 impl Default for Mask {

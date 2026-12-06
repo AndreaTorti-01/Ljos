@@ -127,6 +127,26 @@ Requested by the owner (requirements.md, fifth session):
   `crs:` scales are written as 100); the two checkboxes sit below the lens menu.
 - **Panel order:** white balance, tone, presence, detail, effects, grading, HSL, lens.
 
+## Done (session 6, 2026-12)
+
+- **White balance:** CIE D50, D65 and D75 join Tungsten (A) and Daylight (D55); xy from
+  CIE 15:2004 (2°). Left out: ISO 7589 studio tungsten (its chromaticity is behind the
+  standard's paywall, unverified), CIE fluorescent and LED illuminants (exact
+  definitions, but real lamps of each kind differ a lot).
+- **Tone sliders** (exposure, contrast, highlights, shadows, whites, blacks, in the
+  panel and in masks) drag at the temperature's pace: the whole range in about 6400
+  counts. Contrast to blacks show one decimal; `crs:` gets them rounded to integers
+  (Lightroom's format), `ljos:Settings` keeps the decimals.
+- **The film lock** is saved in the sidecar (`Settings::film_unlocked`); it isn't part
+  of the look, so opening it doesn't make the preset "Custom".
+- **Filmstrip** resizable: 70–260 px tall at the bottom, 100–360 px wide on the left;
+  the sizes are kept in the preferences.
+- **Top bar:** when the centered tools would touch the side groups, they move to a
+  second row. The window's minimum size is 900 × 600.
+- **Top bar:** no logo or wordmark; on the right, the monitor profile's name (from its
+  ICC description), or a discreet warning with "sRGB" when none was found or it can't
+  be used.
+
 ## Known issues / next technical work
 
 - **Full-quality preview cost.** At fit, a full-quality render processes the whole sensor
@@ -183,8 +203,8 @@ Requested by the owner (requirements.md, fifth session):
     as in Lightroom's Upright) fail on photos without strong straight lines (portraits,
     foliage, the bench sample) and are fooled by deliberately slanted lines, so it
     misses the "extremely reliable" bar.
-  - White balance presets: only Daylight = CIE D55 and Tungsten = CIE A, which are
-    exact chromaticities. Cloudy, Shade, Flash and Fluorescent vary with the light
+  - White balance presets: only CIE illuminants with exact chromaticities: A
+    (Tungsten), D50, D55 (Daylight), D65, D75 (D50, D65, D75 added in session 6). Cloudy, Shade, Flash and Fluorescent vary with the light
     source, so they'd be approximations.
   - Single-file export on Windows: not reproduced on Linux, where it works with
     absolute and relative paths. Opened paths are now absolute and the export moved to
