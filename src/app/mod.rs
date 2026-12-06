@@ -100,7 +100,7 @@ impl Tool {
     }
 }
 
-/// Width of the editing panel (fixed; the controls are laid out for it).
+/// Width of the controls panel before its rows are first measured.
 pub const PANEL_W: f32 = 340.0;
 
 struct Loaded {
@@ -190,6 +190,8 @@ pub struct LjosApp {
     crop: crop_tool::CropTool,
     /// Width of the centered tool group of the top bar (measured the frame before).
     tools_w: f32,
+    /// Width of the controls panel: its widest row (see `widgets::fit_end`).
+    panel_w: f32,
     /// Widths of the top bar's left and right groups (measured the frame before).
     left_w: f32,
     right_w: f32,
@@ -296,6 +298,7 @@ impl LjosApp {
             view: view::View::default(),
             tool: Tool::None,
             tools_w: 0.0,
+            panel_w: PANEL_W,
             left_w: 0.0,
             right_w: 0.0,
             crop: crop_tool::CropTool::new(),
@@ -856,8 +859,9 @@ impl LjosApp {
     fn monitor_indicator(&self, ui: &mut egui::Ui) {
         let (text, color, tip) = match &self.monitor {
             Monitor::Profile { label, source } => {
-                // Short enough for the bar; the tooltip has it all.
-                let short: String = if label.chars().count() > 22 { format!("{}…", label.chars().take(21).collect::<String>()) } else { label.clone() };
+                // Nothing is cut: a long profile name is replaced by a shorter word (the
+                // tooltip has it all).
+                let short = if label.chars().count() > 24 { "Monitor profile".to_string() } else { label.clone() };
                 (format!("{} {short}", ph::MONITOR), theme::TEXT_WEAK, format!("Monitor profile: {label}\nFrom: {source}\nThe preview is converted to it."))
             }
             Monitor::None => (
@@ -1028,7 +1032,7 @@ impl eframe::App for LjosApp {
             frame_panel = frame_panel.fill(theme::FILM_PANEL);
         }
         if has {
-            egui::Panel::right("edit").resizable(false).exact_size(PANEL_W).frame(frame_panel).show(ui, |ui| {
+            egui::Panel::right("edit").resizable(false).exact_size(self.panel_w).frame(frame_panel).show(ui, |ui| {
                 if film && editing {
                     // Faint grain over the warm background: the film look is on.
                     let r = ui.max_rect().expand(10.0);
@@ -1036,20 +1040,28 @@ impl eframe::App for LjosApp {
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(r.width() / n.x, r.height() / n.y));
                     ui.painter().image(self.grain.id(), r, uv, Color32::WHITE);
                 }
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    if self.export.is_open() {
-                        self.export_panel(ui);
-                    } else if self.selected_mask.is_some() {
-                        panels::mask_panel(self, ui);
-                    } else {
-                        panels::edit_panels(self, ui);
-                    }
-                    // Nothing may be wider than the panel: catch a row that is.
-                    let (used, room) = (ui.min_rect(), ui.max_rect());
-                    if used.left() < room.left() - 0.5 || used.right() > room.right() + 0.5 {
-                        log::warn!("panel content overflows: used x {:.0}..{:.0}, room {:.0}..{:.0}", used.left(), used.right(), room.left(), room.right());
-                    }
-                });
+                let need = egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        widgets::fit_begin(ui);
+                        if self.export.is_open() {
+                            self.export_panel(ui);
+                        } else if self.selected_mask.is_some() {
+                            panels::mask_panel(self, ui);
+                        } else {
+                            panels::edit_panels(self, ui);
+                        }
+                        widgets::fit_end(ui)
+                    })
+                    .inner;
+                // The panel is as wide as its widest row (plus margins and the scroll
+                // bar); a change is redrawn at once.
+                let s = &ui.spacing().scroll;
+                let w = need + 20.0 + s.bar_width + s.bar_inner_margin + s.bar_outer_margin;
+                if (w - self.panel_w).abs() > 0.5 {
+                    self.panel_w = w;
+                    ui.ctx().request_discard("panel width");
+                }
             });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {

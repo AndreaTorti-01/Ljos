@@ -142,7 +142,10 @@ shader.
   interaction; its math is `src/crop.rs`), `panels.rs` (right panel, top-bar geometry and
   mask groups, mask panel), `export_ui.rs` (export panel, size estimate, export thread),
   `widgets.rs` (slider, histogram, color wheel), `theme.rs` (fonts, colors, logo).
-- **Right panel** is 340 px wide and not resizable. It shows the editing controls, or the
+- **Right panel** is as wide as its widest row, never cut: rows report their natural
+  width (`widgets::need`, `need_to`) and `fit_end` sets the width for the next frame,
+  redrawn at once (`request_discard`). Slider labels share a column as wide as the
+  longest one; tracks are 112 px. It shows the editing controls, or the
   selected mask's controls, or the export settings.
 - **Single `LjosApp` state.** It holds the photos list, current settings plus last-saved
   copy, per-photo undo/redo stacks, the settings clipboard, the tool (`None` | `Crop` |

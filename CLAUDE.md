@@ -125,5 +125,12 @@ render and about 30 s for a 24 MP export.
   use an sRGB view.
 - **Pipeline order follows Lightroom/ACR.** Grain and glow are calibrated against
   spektrafilm (docs/film.md). Re-measure before changing their math.
+- **Nothing in the UI is cut or overflows.** No truncated text, ever, and no widget past
+  a panel's edge. The controls panel is as wide as its widest row
+  (`widgets::need`/`need_to`, `fit_end`); slider labels share a column as wide as the
+  longest label; tracks are a fixed length. A text much longer than the rest is
+  replaced by a shorter form (full text in the tooltip). Check every panel state at
+  interface zoom 1 and 1.25 and at a fractional scale factor
+  (`WINIT_X11_SCALE_FACTOR=1.5`) before committing UI changes.
 - **Panics in workers become errors.** Use `ljos::catch`. GPU errors are counted, not
   fatal (`Gpu::errors`).

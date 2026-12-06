@@ -143,6 +143,10 @@ Requested by the owner (requirements.md, fifth session):
   the sizes are kept in the preferences.
 - **Top bar:** when the centered tools would touch the side groups, they move to a
   second row. The window's minimum size is 900 × 600.
+- **Panel width** follows its widest row and nothing is truncated (a lens name had pushed
+  every row past the left edge). Slider tracks are 75 % of their old length (112 px);
+  labels share a column as wide as the longest. A lens name much longer than the slider
+  rows is shortened (maker, brand words and bracketed codes dropped).
 - **Top bar:** no logo or wordmark; on the right, the monitor profile's name (from its
   ICC description), or a discreet warning with "sRGB" when none was found or it can't
   be used.

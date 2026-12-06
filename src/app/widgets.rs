@@ -5,6 +5,103 @@ use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2
 
 use super::theme;
 
+// ---- Panel width: as wide as its widest row, nothing ever cut ----
+//
+// During a frame every row reports how far right its natural content reaches; the
+// panel takes that width the next frame (redrawn at once, so the change is not seen).
+// Slider labels share one column, as wide as the longest label.
+
+/// Length of a slider track (fixed: the track shows the value, it needn't be long).
+pub const TRACK_W: f32 = 112.0;
+/// Width of a slider's value box.
+pub const VALUE_W: f32 = 62.0;
+
+#[derive(Clone, Copy, Default)]
+struct Fit {
+    /// Left edge of the panel's content.
+    left: f32,
+    /// Widest row so far this frame.
+    need: f32,
+    /// Widest slider label so far this frame, and the column width used (last frame's).
+    label: f32,
+    label_col: f32,
+}
+
+fn fit_id() -> egui::Id {
+    egui::Id::unique("ljos_panel_fit")
+}
+
+fn with_fit<R>(ctx: &egui::Context, f: impl FnOnce(&mut Fit) -> R) -> R {
+    ctx.data_mut(|d| f(d.get_temp_mut_or_default::<Fit>(fit_id())))
+}
+
+/// Starts measuring the panel's rows (call at the top of the panel's content).
+pub fn fit_begin(ui: &egui::Ui) {
+    let left = ui.max_rect().left();
+    with_fit(ui.ctx(), |f| {
+        f.left = left;
+        f.need = 0.0;
+        f.label = 0.0;
+    });
+}
+
+/// Ends the measurement: the content width the panel needs. Also catches any row that
+/// was wider than the panel without reporting it. Asks for the frame to be redrawn when
+/// the label column changes.
+pub fn fit_end(ui: &egui::Ui) -> f32 {
+    let (used, room) = (ui.min_rect(), ui.max_rect());
+    with_fit(ui.ctx(), |f| {
+        // Rows that fill the width end at the edge; only a wider one counts.
+        if used.right() > room.right() + 0.5 {
+            log::debug!("panel row wider than the panel: {:.0} > {:.0}", used.right() - f.left, room.width());
+            f.need = f.need.max(used.right() - f.left);
+        }
+        let label = f.label.ceil();
+        if (label - f.label_col).abs() > 0.5 {
+            f.label_col = label;
+            ui.ctx().request_discard("slider label column");
+        }
+        f.need.ceil()
+    })
+}
+
+/// A row's natural content reaches `right` (screen x).
+pub fn need_to(ui: &egui::Ui, right: f32) {
+    with_fit(ui.ctx(), |f| f.need = f.need.max(right - f.left));
+}
+
+/// A row needs `w` from the panel's left edge.
+pub fn need(ui: &egui::Ui, w: f32) {
+    with_fit(ui.ctx(), |f| f.need = f.need.max(w));
+}
+
+/// Width of the slider label column (the longest label seen).
+pub fn label_col(ui: &egui::Ui) -> f32 {
+    with_fit(ui.ctx(), |f| f.label_col).max(40.0)
+}
+
+/// Width of a slider row (label column, track, value box).
+pub fn slider_row_w(ui: &egui::Ui) -> f32 {
+    label_col(ui) + 2.0 * ui.spacing().item_spacing.x + TRACK_W + VALUE_W
+}
+
+/// Width of `text` in `font`, on one line.
+pub fn text_w(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), font, Color32::WHITE).size().x
+}
+
+/// A label for the slider column: reports its width and takes the column's width.
+pub fn column_label(ui: &mut egui::Ui, text: &str, font: FontId, color: Color32, indent: f32) -> egui::Response {
+    let w = text_w(ui, text, font.clone());
+    with_fit(ui.ctx(), |f| f.label = f.label.max(w + indent));
+    let lw = (label_col(ui) - indent).max(w);
+    ui.allocate_ui_with_layout(Vec2::new(lw, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_min_size(Vec2::new(lw, 18.0));
+        ui.add(egui::Label::new(egui::RichText::new(text).font(font).color(color)).sense(Sense::click()).selectable(false).extend())
+    })
+    .inner
+}
+
 /// An editing slider: label (double-click resets), track, value box.
 /// Main sliders are larger and brighter; secondary ones (refinements) are smaller and
 /// indented, so the two read apart at a glance. The mouse wheel never changes a value:
@@ -196,22 +293,17 @@ impl<'a> Slider<'a> {
         let step = if fine { (hi - lo) as f64 / temperature_counts() } else { grid };
         let r = ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
-                let label_w = 92.0;
                 let (font, color) = if secondary {
                     (FontId::proportional(11.0), theme::TEXT_WEAK)
                 } else {
                     (FontId::proportional(12.5), theme::TEXT)
                 };
+                // Secondary rows are indented; their labels end at the same column.
+                let indent = if secondary { 10.0 + ui.spacing().item_spacing.x } else { 0.0 };
                 if secondary {
                     ui.add_space(10.0);
                 }
-                let lw = if secondary { label_w - 10.0 - ui.spacing().item_spacing.x } else { label_w };
-                let lab = ui
-                    .allocate_ui_with_layout(Vec2::new(lw, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_min_size(Vec2::new(lw, 18.0));
-                        ui.add(egui::Label::new(egui::RichText::new(label).font(font.clone()).color(color)).sense(Sense::click()).selectable(false).truncate())
-                    })
-                    .inner;
+                let lab = column_label(ui, label, font, color, indent);
                 let mut changed = false;
                 let mut reset = lab.double_clicked();
                 if reset {
@@ -221,7 +313,7 @@ impl<'a> Slider<'a> {
                 let lab_hover = lab.hovered();
                 lab.on_hover_text("Double-click to reset");
                 // Track.
-                let w = (ui.available_width() - 70.0).max(60.0);
+                let w = TRACK_W;
                 let fill = if secondary { Color32::from_rgb(92, 76, 56) } else { ui.visuals().selection.bg_fill };
                 let (mut resp, moved) = track(ui, v, lo, hi, step, grid, logarithmic, w, if secondary { 3.0 } else { 5.0 }, fill);
                 changed |= moved;
@@ -233,13 +325,14 @@ impl<'a> Slider<'a> {
                 }
                 // Value box: click to type a value (no dragging).
                 let num = ui.add_sized(
-                    [62.0, 18.0],
+                    [VALUE_W, 18.0],
                     egui::DragValue::new(v).range(range.clone()).fixed_decimals(decimals).suffix(suffix).speed(0.0),
                 );
                 if num.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                 }
                 let hot = lab_hover || track_hover || num.hovered() || resp.is_pointer_button_down_on() || num.has_focus();
+                need_to(ui, num.rect.right());
                 let num = num.on_hover_text("Click to type a value. Double-click the slider or its name to reset.");
                 changed |= num.changed();
                 resp = resp.union(num);

@@ -191,7 +191,7 @@ impl ExportUi {
                 } else {
                     e.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| e.folder.display().to_string())
                 };
-                let r = ui.add(egui::Button::new(format!("{}  {txt}", ph::FOLDER)).truncate()).on_hover_text("Choose the folder");
+                let r = ui.add(egui::Button::new(format!("{}  {txt}", ph::FOLDER))).on_hover_text("Choose the folder");
                 let r = if e.folder.as_os_str().is_empty() { r } else { r.on_hover_text(e.folder.display().to_string()) };
                 if r.clicked()
                     && let Some(d) = rfd::FileDialog::new().pick_folder()
