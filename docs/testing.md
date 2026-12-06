@@ -83,10 +83,13 @@ Gotchas:
 - **Copy the samples first.** Work on a copy of the samples: the app writes `.xmp2`
   sidecars, and rejects move files.
 - **Missing libraries.** A fresh container may need
-  `apt-get install mesa-vulkan-drivers xvfb xdotool imagemagick libxkbcommon-x11-0`.
+  `apt-get install mesa-vulkan-drivers xvfb xdotool imagemagick libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2`.
 - **Progressive rendering.** After an edit, the quick render appears first and the
   full-quality one replaces it a few seconds later on lavapipe (one tile per frame).
   Wait for it before judging sharpness or noise.
+- **Slider drags** are relative: press anywhere on the track (not on the label, which
+  ends about 100 px into the panel), then `xdotool mousemove_relative N 0`; N counts =
+  N steps. On release the pointer jumps back to the handle.
 - **Alt views.** `xdotool keydown alt`, wait for the render, screenshot, `keyup alt`.
 
 ## Testing subagent (the owner asked for this)

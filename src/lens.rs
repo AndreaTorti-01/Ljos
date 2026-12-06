@@ -585,9 +585,9 @@ impl LensCorrection {
         let m = (w.min(h) as f64) / 2.0;
         let cx = w as f64 / 2.0 + m * self.center.0;
         let cy = h as f64 / 2.0 + m * self.center.1;
-        let amount = s.optics.distortion as f64 / 100.0;
+        let amount = 1.0;
         let mut zoom = 1.0;
-        if let Some((model, t)) = self.dist_terms().filter(|_| amount > 0.0) {
+        if let Some((model, t)) = self.dist_terms() {
             // Largest zoom-in keeping the whole frame inside the source (no empty borders).
             let inside = |z: f64| {
                 (0..64).all(|i| {
@@ -635,9 +635,9 @@ impl LensCorrection {
                 p.lens_tca1 = [(t[4] * sc * sc) as f32, (t[5] * sc * sc) as f32, 0.0, 0.0];
             }
         }
-        if let Some(k) = self.vignetting.filter(|_| s.optics.vignetting > 0.0) {
+        if let Some(k) = self.vignetting {
             p.lens_flags[2] = 1.0;
-            p.lens_vig = [k[0] as f32, k[1] as f32, k[2] as f32, s.optics.vignetting / 100.0];
+            p.lens_vig = [k[0] as f32, k[1] as f32, k[2] as f32, 1.0];
             // r = 1 at the corner of the calibration sensor
             let vn = 2.0 * self.vig_calib_crop / (self.camera_crop * (w as f64).hypot(h as f64));
             p.lens_vig_norm = [vn as f32, 0.0, 0.0, 0.0];

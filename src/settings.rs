@@ -159,8 +159,6 @@ pub struct Optics {
     pub enable_profile: bool,
     /// Lensfun lens model; empty = automatic from EXIF.
     pub lens_override: String,
-    pub distortion: f32, // 0..200 (percent of profile)
-    pub vignetting: f32, // 0..200
     pub remove_ca: bool,
 }
 
@@ -170,8 +168,6 @@ impl Default for Optics {
         Self {
             enable_profile: false,
             lens_override: String::new(),
-            distortion: 100.0,
-            vignetting: 100.0,
             remove_ca: false,
         }
     }
@@ -180,7 +176,7 @@ impl Default for Optics {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Effects {
-    pub vignette_amount: f32,    // -100..100
+    pub vignette_amount: f32,    // -100..0 (dark; Lightroom's sign)
     pub vignette_midpoint: f32,  // 0..100
     pub vignette_roundness: f32, // -100..100
     pub vignette_feather: f32,   // 0..100

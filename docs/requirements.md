@@ -133,3 +133,18 @@ The owner asked for these (several were first-session proposals):
   of a popup; a prompt before replacing an existing file.
 - **Windows:** no console window behind the app; the executable has the Ljós icon.
 
+## Added in the fifth session
+
+- **Gold 200:** grain 53 and grain color 100 by default (the measured values), still
+  editable. The editable controls come first; the locked ones follow below a rule with
+  a lock icon that unlocks them all at once.
+- **Sliders:** a drag starts from the current value wherever the track is pressed; the
+  pointer hides and one mouse count moves the value by its smallest step. The number is
+  not dragged, only clicked to type a value.
+- **The slider always follows the mouse at once;** only the photo and the histogram may
+  lag behind.
+- **Vignette** goes from 0 up to a dark vignette only (no white vignette).
+- **Lens corrections:** no distortion and vignetting amount sliders; the lens
+  corrections and chromatic aberration checkboxes go below the lens.
+- **Panel order:** white balance, tone, presence (texture, clarity…), sharpening and
+  noise, effects, color grading, HSL, lens corrections.

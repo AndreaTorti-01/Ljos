@@ -1,7 +1,7 @@
 //! Custom widgets: the editing slider (main / secondary, Alt views), the
 //! histogram, the color grading wheel and canvas handles.
 
-use eframe::egui::{self, Color32, FontId, Pos2, Sense, Shape, Stroke, Vec2, epaint::Mesh};
+use eframe::egui::{self, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, Vec2, epaint::Mesh};
 
 use super::theme;
 
@@ -9,6 +9,11 @@ use super::theme;
 /// Main sliders are larger and brighter; secondary ones (refinements) are smaller and
 /// indented, so the two read apart at a glance. The mouse wheel never changes a value:
 /// over the panel it only scrolls.
+///
+/// Dragging is relative, from the current value wherever the track is pressed: the
+/// pointer hides and each mouse count (raw motion from the OS, unaccelerated) moves the
+/// value by one step, the smallest change the value box shows. On release the pointer
+/// reappears on the handle. The value box is not dragged: a click types a value.
 pub struct Slider<'a> {
     label: &'a str,
     v: &'a mut f32,
@@ -27,6 +32,122 @@ pub struct SliderOut {
     pub reset: bool,
     /// The row is hovered or dragged (for Alt views).
     pub hot: bool,
+}
+
+/// State of a track drag (egui temp memory, keyed by the track's id).
+#[derive(Clone, Copy)]
+struct TrackDrag {
+    /// Value when the button went down.
+    start: f32,
+    /// Steps moved since then (fractional with pointer deltas), clamped to the range.
+    steps: f64,
+    /// Raw motion events arrived: count only those from now on.
+    raw: bool,
+    /// The pointer moved (and is hidden).
+    moved: bool,
+}
+
+/// Step of a slider: one unit of the last shown decimal.
+pub fn slider_step(decimals: usize) -> f64 {
+    10f64.powi(-(decimals as i32))
+}
+
+/// Value after `steps` steps from `start`. Linear sliders move by `step`; logarithmic ones
+/// by a constant ratio, the one that is one `step` at the low end of the range.
+fn stepped(start: f32, steps: f64, lo: f32, hi: f32, step: f64, log: bool) -> f32 {
+    let v = if log {
+        start as f64 * (1.0 + step / lo as f64).powf(steps)
+    } else {
+        start as f64 + steps * step
+    };
+    let v = (v / step).round() * step;
+    (v as f32).clamp(lo, hi)
+}
+
+/// Step counts that keep the value inside the range, from `start`.
+fn step_limits(start: f32, lo: f32, hi: f32, step: f64, log: bool) -> (f64, f64) {
+    if log {
+        let r = (1.0 + step / lo as f64).ln();
+        (((lo / start) as f64).ln() / r, ((hi / start) as f64).ln() / r)
+    } else {
+        ((lo - start) as f64 / step, (hi - start) as f64 / step)
+    }
+}
+
+/// The track: rail, fill up to the handle, handle. Returns the response and whether
+/// the value changed.
+#[allow(clippy::too_many_arguments)]
+fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
+    let h = ui.spacing().interact_size.y;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click_and_drag());
+    let radius = h / 2.5;
+    let x0 = rect.left() + radius;
+    let x1 = rect.right() - radius;
+    let frac = |v: f32| -> f32 {
+        let t = if log { (v / lo).ln() / (hi / lo).ln() } else { (v - lo) / (hi - lo) };
+        t.clamp(0.0, 1.0)
+    };
+    let id = resp.id;
+    let ctx = ui.ctx().clone();
+    let mut changed = false;
+    let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+    let mut state: Option<TrackDrag> = ctx.data(|d| d.get_temp(id));
+    if down {
+        let mut st = state.unwrap_or(TrackDrag { start: *v, steps: 0.0, raw: false, moved: false });
+        let (raw, ptr) = ui.input(|i| {
+            let raw: f32 = i.events.iter().filter_map(|e| if let egui::Event::MouseMoved(d) = e { Some(d.x) } else { None }).sum();
+            let any_raw = i.events.iter().any(|e| matches!(e, egui::Event::MouseMoved(_)));
+            (any_raw.then_some(raw), i.pointer.delta().x * i.pixels_per_point)
+        });
+        if state.is_some() {
+            // The press frame itself moves nothing.
+            let d = match raw {
+                Some(r) => {
+                    st.raw = true;
+                    r as f64
+                }
+                None if st.raw => 0.0,
+                None => ptr as f64,
+            };
+            if d != 0.0 {
+                st.moved = true;
+                let (a, b) = step_limits(st.start, lo, hi, step, log);
+                st.steps = (st.steps + d).clamp(a.min(b), a.max(b));
+                let nv = stepped(st.start, st.steps, lo, hi, step, log);
+                if nv != *v {
+                    *v = nv;
+                    changed = true;
+                }
+            }
+        }
+        if st.moved {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
+        ctx.data_mut(|d| d.insert_temp(id, st));
+        state = Some(st);
+    } else if let Some(st) = state.take() {
+        ctx.data_mut(|d| d.remove::<TrackDrag>(id));
+        if st.moved {
+            // Bring the pointer back where the handle now is.
+            let at = Pos2::new(x0 + frac(*v) * (x1 - x0), rect.center().y);
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorPosition(at));
+        }
+    }
+    if ui.is_rect_visible(rect) {
+        let vis = ui.visuals();
+        let rail = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), rail_h));
+        let cr = vis.widgets.inactive.corner_radius;
+        let p = ui.painter();
+        p.rect_filled(rail, cr, vis.widgets.inactive.bg_fill);
+        let cx = x0 + frac(*v) * (x1 - x0);
+        if vis.slider_trailing_fill {
+            let f = Rect::from_min_max(rail.min, Pos2::new(cx.max(rail.left()), rail.max.y));
+            p.rect_filled(f, cr, fill);
+        }
+        let wv = if state.is_some() { &vis.widgets.active } else { ui.style().interact(&resp) };
+        p.circle(Pos2::new(cx, rect.center().y), radius + wv.expansion, wv.bg_fill, wv.fg_stroke);
+    }
+    (resp, changed)
 }
 
 impl<'a> Slider<'a> {
@@ -57,8 +178,7 @@ impl<'a> Slider<'a> {
     pub fn show(self, ui: &mut egui::Ui) -> SliderOut {
         let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic } = self;
         let (lo, hi) = (*range.start(), *range.end());
-        let span = hi - lo;
-        let fine = if decimals >= 2 { 0.01 } else if decimals == 1 { 0.1 } else { (span / 1000.0).max(1.0).round() };
+        let step = slider_step(decimals);
         let r = ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 let label_w = 92.0;
@@ -86,40 +206,26 @@ impl<'a> Slider<'a> {
                 let lab_hover = lab.hovered();
                 lab.on_hover_text("Double-click to reset");
                 // Track.
-                let mut resp = ui
-                    .scope(|ui| {
-                        let w = (ui.available_width() - 70.0).max(60.0);
-                        let s = ui.spacing_mut();
-                        s.slider_rail_height = if secondary { 3.0 } else { 5.0 };
-                        s.slider_width = w;
-                        if secondary {
-                            ui.visuals_mut().selection.bg_fill = Color32::from_rgb(92, 76, 56);
-                        }
-                        let mut sl = egui::Slider::new(v, range.clone()).show_value(false).clamping(egui::SliderClamping::Always);
-                        if logarithmic {
-                            sl = sl.logarithmic(true);
-                        }
-                        ui.add(sl)
-                    })
-                    .inner;
+                let w = (ui.available_width() - 70.0).max(60.0);
+                let fill = if secondary { Color32::from_rgb(92, 76, 56) } else { ui.visuals().selection.bg_fill };
+                let (mut resp, moved) = track(ui, v, lo, hi, step, logarithmic, w, if secondary { 3.0 } else { 5.0 }, fill);
+                changed |= moved;
                 let track_hover = resp.hovered();
-                // egui's slider only senses drags: read the double click from the input.
-                if resp.hovered() && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
+                if resp.double_clicked() {
                     *v = default;
                     reset = true;
                     changed = true;
                 }
-                // Value box: drag for fine changes, or type a value.
+                // Value box: click to type a value (no dragging).
                 let num = ui.add_sized(
                     [62.0, 18.0],
-                    egui::DragValue::new(v)
-                        .range(range.clone())
-                        .fixed_decimals(decimals)
-                        .suffix(suffix)
-                        .speed((span / 400.0).max(fine * 0.5)),
+                    egui::DragValue::new(v).range(range.clone()).fixed_decimals(decimals).suffix(suffix).speed(0.0),
                 );
-                let hot = lab_hover || track_hover || num.hovered() || resp.dragged() || num.dragged();
-                let num = num.on_hover_text("Drag or type a value. Double-click the slider or its name to reset.");
+                if num.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                }
+                let hot = lab_hover || track_hover || num.hovered() || resp.is_pointer_button_down_on() || num.has_focus();
+                let num = num.on_hover_text("Click to type a value. Double-click the slider or its name to reset.");
                 changed |= num.changed();
                 resp = resp.union(num);
                 if changed {
@@ -310,6 +416,29 @@ pub fn rule(ui: &mut egui::Ui) {
     ui.add_space(5.0);
 }
 
+/// A rule with a lock in the middle (the film look's locked controls are below it).
+/// Clicking the lock toggles it.
+pub fn lock_rule(ui: &mut egui::Ui, closed: bool, tip: &str) -> egui::Response {
+    use egui_phosphor::regular as ph;
+    ui.add_space(4.0);
+    let w = ui.available_width();
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 22.0), Sense::click());
+    let c = r.center();
+    let icon = if closed { ph::LOCK_SIMPLE } else { ph::LOCK_SIMPLE_OPEN };
+    let col = if resp.hovered() { theme::TEXT } else if closed { theme::ACCENT } else { theme::TEXT_WEAK };
+    let p = ui.painter();
+    let line = Stroke::new(1.0, Color32::from_white_alpha(if closed { 40 } else { 28 }));
+    let gap = 15.0;
+    p.line_segment([Pos2::new(r.left(), c.y), Pos2::new(c.x - gap, c.y)], line);
+    p.line_segment([Pos2::new(c.x + gap, c.y), Pos2::new(r.right(), c.y)], line);
+    if resp.hovered() {
+        p.circle_filled(c, 12.0, Color32::from_white_alpha(14));
+    }
+    p.text(c, egui::Align2::CENTER_CENTER, icon, FontId::proportional(16.0), col);
+    ui.add_space(4.0);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+}
+
 /// Icon button (Phosphor glyph) with a tooltip.
 pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
     ui.add(egui::Button::new(egui::RichText::new(icon).size(16.0))).on_hover_text(tip)
@@ -318,4 +447,26 @@ pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
 /// Toggleable icon button.
 pub fn icon_toggle(ui: &mut egui::Ui, on: bool, icon: &str, tip: &str) -> egui::Response {
     ui.add(egui::Button::selectable(on, egui::RichText::new(icon).size(16.0))).on_hover_text(tip)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_steps() {
+        assert_eq!(slider_step(0), 1.0);
+        assert!((slider_step(2) - 0.01).abs() < 1e-12);
+        // One count = one step; the result stays on the step grid and in the range.
+        assert_eq!(stepped(10.0, 3.0, 0.0, 100.0, 1.0, false), 13.0);
+        assert_eq!(stepped(0.37, -1.0, -5.0, 5.0, 0.01, false), 0.36);
+        assert_eq!(stepped(99.0, 5.0, 0.0, 100.0, 1.0, false), 100.0);
+        // Logarithmic: one step at the low end is one unit.
+        assert_eq!(stepped(2000.0, 1.0, 2000.0, 50000.0, 1.0, true), 2001.0);
+        let (a, b) = step_limits(5000.0, 2000.0, 50000.0, 1.0, true);
+        assert_eq!(stepped(5000.0, a, 2000.0, 50000.0, 1.0, true), 2000.0);
+        assert_eq!(stepped(5000.0, b, 2000.0, 50000.0, 1.0, true), 50000.0);
+        let (a, b) = step_limits(20.0, 0.0, 100.0, 1.0, false);
+        assert_eq!((a, b), (-20.0, 80.0));
+    }
 }

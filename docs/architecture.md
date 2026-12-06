@@ -30,8 +30,15 @@ raw file ──rawler──▶ RawData (u16 CFA, crop, black/white, WB, matrices
 - **Preview** (`app/view.rs`). The view has a zoom (screen px per full-res px) and a
   center; Fit or a smooth wheel zoom about the pointer. Only the visible part (plus a
   margin) renders, at `min(zoom, 1)`: a slider move recomputes what is on screen only.
-  - While interacting: a `Fast` render right away. Once settled (no button down, 250 ms
-    after the last edit): a `Full` job runs one tile per frame and replaces it.
+  - While interacting: a `Fast` render, started at once and run a few tiles per frame.
+    Once settled (no button down, 250 ms after the last edit): a `Full` job runs one
+    tile per frame and replaces it.
+  - **The UI thread never waits for a render.** A tile is submitted only when the
+    previous one is done on the GPU (`Job::submitted`), and the quick render may wait
+    for it at most 8 ms per frame (`FRAME_BUDGET`). So at most one tile is queued
+    ahead of egui's drawing and the sliders follow the mouse, while the photo updates
+    at the GPU's pace. A quick render is not restarted by a content change: it is
+    shown, then the next one starts from the settings of that moment.
   - Above 100 % the texture is magnified with nearest filtering.
   - A whole-frame layer at the fit scale stays underneath the detail layer at any zoom,
     so panning or zooming out never shows holes; it is refreshed when the view is quiet,
@@ -41,7 +48,8 @@ raw file ──rawler──▶ RawData (u16 CFA, crop, black/white, WB, matrices
   - The histogram is computed on the GPU (`histo`, 4 × 256 bins) from its own `Fast`
     render of the whole cropped frame, 512 px on the long edge, made whenever the
     settings change. It doesn't depend on the zoom or on the full-quality refinement,
-    so it follows every edit and never jumps afterwards.
+    so it follows every edit and never jumps afterwards. Its buffer is mapped
+    asynchronously and read when ready; the next one starts then.
   - While crop or straighten is active, the preview renders the full, uncropped,
     unrotated frame; `app/crop_tool.rs` draws it turned as a textured mesh, so turning
     needs no render.

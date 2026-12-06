@@ -2,9 +2,12 @@
 //! separated by rules (no headers, nothing collapses). Main sliders are larger;
 //! secondary ones (refinements of the slider above) are smaller and indented.
 //!
-//! With the Kodak Gold 200 preset, the controls that would leave the look are locked
-//! (Reset or Auto are the way out); exposure, white balance, grain, sharpening, noise
-//! reduction, lens corrections, vignette and crop stay free.
+//! Order: white balance, tone, presence, detail, effects, color grading, HSL, lens.
+//!
+//! With the Kodak Gold 200 preset, the controls that stay free (white balance, exposure,
+//! sharpening, noise reduction, vignette, grain, lens corrections) come first. Below
+//! them, a rule with a lock separates the controls that would leave the look; they are
+//! locked until the lock is clicked, which frees them all at once.
 //!
 //! Holding Alt over a control shows what it affects: clipping for exposure, highlights,
 //! whites (highlights) and shadows, blacks (shadows); luminance for sharpening and
@@ -47,26 +50,68 @@ pub fn edit_panels(app: &mut LjosApp, ui: &mut egui::Ui) {
     widgets::rule(ui);
     white_balance(app, ui);
     widgets::rule(ui);
-    tone(app, ui, &mut alt);
-    widgets::rule(ui);
-    presence(app, ui);
-    widgets::rule(ui);
-    hsl(app, ui, &mut alt);
-    widgets::rule(ui);
-    grading(app, ui);
-    widgets::rule(ui);
-    detail(app, ui, &mut alt);
-    widgets::rule(ui);
-    optics(app, ui);
-    widgets::rule(ui);
-    effects(app, ui);
+    if film(app) {
+        // The controls that stay free with the film look come first; the ones that
+        // would leave it follow, under a lock that frees them all at once.
+        exposure(app, ui, &mut alt);
+        widgets::rule(ui);
+        detail(app, ui, &mut alt);
+        widgets::rule(ui);
+        vignette_grain(app, ui);
+        widgets::rule(ui);
+        optics(app, ui);
+        film_lock(app, ui);
+        tone(app, ui, &mut alt);
+        widgets::rule(ui);
+        presence(app, ui);
+        widgets::rule(ui);
+        glow(app, ui);
+        widgets::rule(ui);
+        grading(app, ui);
+        widgets::rule(ui);
+        hsl(app, ui, &mut alt);
+    } else {
+        exposure(app, ui, &mut alt);
+        tone(app, ui, &mut alt);
+        widgets::rule(ui);
+        presence(app, ui);
+        widgets::rule(ui);
+        detail(app, ui, &mut alt);
+        widgets::rule(ui);
+        vignette_grain(app, ui);
+        ui.add_space(4.0);
+        glow(app, ui);
+        widgets::rule(ui);
+        grading(app, ui);
+        widgets::rule(ui);
+        hsl(app, ui, &mut alt);
+        widgets::rule(ui);
+        optics(app, ui);
+    }
     // Room below the last row, so it scrolls fully into view.
     ui.add_space(48.0);
     app.alt_view = alt.req;
 }
 
+/// The film look is on (the layout puts its free controls first).
 fn film(app: &LjosApp) -> bool {
     app.settings.film != FilmProfile::None
+}
+
+/// The controls that would leave the film look are locked (the lock was not opened).
+fn locked(app: &LjosApp) -> bool {
+    film(app) && !app.film_unlocked
+}
+
+const LOCK_TIP_CLOSED: &str = "Locked: these controls would leave the film look. Click to unlock them all.";
+const LOCK_TIP_OPEN: &str = "Unlocked: these controls change the film look. Click to lock them all again.";
+
+/// The rule between the film look's free and locked controls, with its lock.
+fn film_lock(app: &mut LjosApp, ui: &mut egui::Ui) {
+    let tip = if app.film_unlocked { LOCK_TIP_OPEN } else { LOCK_TIP_CLOSED };
+    if widgets::lock_rule(ui, !app.film_unlocked, tip).clicked() {
+        app.film_unlocked = !app.film_unlocked;
+    }
 }
 
 fn histogram(app: &mut LjosApp, ui: &mut egui::Ui) {
@@ -108,6 +153,7 @@ fn presets(app: &mut LjosApp, ui: &mut egui::Ui) {
             if ui.add(egui::Button::selectable(on, text)).on_hover_text(tip).clicked() {
                 app.settings = crate::presets::apply(p, src.as_deref(), &app.settings);
                 app.preset_applied = true;
+                app.film_unlocked = false;
                 app.selected_hsl = None;
                 app.hsl_show = None;
             }
@@ -178,13 +224,16 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
     }
 }
 
-fn tone(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
-    let lock = film(app);
+fn exposure(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
     let b = &mut app.settings.basic;
     let o = Slider::new("Exposure", &mut b.exposure, -5.0..=5.0, 0.0).decimals(2).show(ui);
     alt.on(&o, HIGHLIGHTS);
-    let o = Slider::new("Contrast", &mut b.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui);
-    let _ = o;
+}
+
+fn tone(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
+    let lock = locked(app);
+    let b = &mut app.settings.basic;
+    Slider::new("Contrast", &mut b.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui);
     let o = Slider::new("Highlights", &mut b.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui);
     alt.on(&o, HIGHLIGHTS);
     let o = Slider::new("Shadows", &mut b.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui);
@@ -196,7 +245,7 @@ fn tone(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
 }
 
 fn presence(app: &mut LjosApp, ui: &mut egui::Ui) {
-    let lock = film(app);
+    let lock = locked(app);
     let b = &mut app.settings.basic;
     Slider::new("Texture", &mut b.texture, -100.0..=100.0, 0.0).locked(lock).show(ui);
     Slider::new("Clarity", &mut b.clarity, -100.0..=100.0, 0.0).locked(lock).show(ui);
@@ -211,7 +260,7 @@ fn hsl_swatch(p: &HslPoint) -> egui::Color32 {
 }
 
 fn hsl(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
-    let lock = film(app);
+    let lock = locked(app);
     ui.add_enabled_ui(!lock, |ui| {
         ui.horizontal(|ui| {
             ui.label(RichText::new("HSL").color(theme::TEXT)).on_hover_text("Color adjustments on ranges of hue, saturation and lightness");
@@ -275,7 +324,7 @@ fn hsl(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
 }
 
 fn grading(app: &mut LjosApp, ui: &mut egui::Ui) {
-    let lock = film(app);
+    let lock = locked(app);
     ui.add_enabled_ui(!lock, |ui| {
         let g = &mut app.settings.grading;
         ui.columns(3, |cols| {
@@ -331,8 +380,6 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
         tip = format!("Profile corrects {}.\n{tip}", has.join(", "));
     }
     let o = &mut app.settings.optics;
-    ui.checkbox(&mut o.enable_profile, "Lens corrections").on_hover_text("Distortion and vignetting from the lens profile");
-    ui.checkbox(&mut o.remove_ca, "Remove chromatic aberration").on_hover_text("Color fringes along high-contrast edges, from the lens profile");
     if let Some(src) = &src {
         let cam = crate::lens::find_camera(&src.meta.make, &src.meta.model);
         let current = match (&lens_name, cam) {
@@ -361,31 +408,37 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
                 .on_hover_text(&tip);
         });
     }
-    let o = &mut app.settings.optics;
-    let on = o.enable_profile;
-    ui.add_enabled_ui(on, |ui| {
-        Slider::new("Distortion", &mut o.distortion, 0.0..=200.0, 100.0).secondary().show(ui);
-        Slider::new("Vignetting", &mut o.vignetting, 0.0..=200.0, 100.0).secondary().show(ui);
-    });
+    ui.checkbox(&mut o.enable_profile, "Lens corrections").on_hover_text("Distortion and vignetting from the lens profile");
+    ui.checkbox(&mut o.remove_ca, "Remove chromatic aberration").on_hover_text("Color fringes along high-contrast edges, from the lens profile");
 }
 
-fn effects(app: &mut LjosApp, ui: &mut egui::Ui) {
-    let lock = film(app);
+fn vignette_grain(app: &mut LjosApp, ui: &mut egui::Ui) {
+    let film = film(app);
     let e = &mut app.settings.effects;
     let d = crate::settings::Effects::default();
-    Slider::new("Vignette", &mut e.vignette_amount, -100.0..=100.0, 0.0).show(ui);
+    // Only a darkening vignette: the slider shows its strength, stored with Lightroom's
+    // sign (negative = dark).
+    let mut amount = (-e.vignette_amount).max(0.0);
+    if Slider::new("Vignette", &mut amount, 0.0..=100.0, 0.0).show(ui).resp.changed() {
+        e.vignette_amount = -amount;
+    }
     Slider::new("Midpoint", &mut e.vignette_midpoint, 0.0..=100.0, d.vignette_midpoint).secondary().show(ui);
     Slider::new("Roundness", &mut e.vignette_roundness, -100.0..=100.0, 0.0).secondary().show(ui);
     Slider::new("Feather", &mut e.vignette_feather, 0.0..=100.0, d.vignette_feather).secondary().show(ui);
     Slider::new("Highlights", &mut e.vignette_highlights, 0.0..=100.0, 0.0).secondary().show(ui);
     ui.add_space(4.0);
-    // Grain stays free with the film look (its starting value is the film's).
-    let gdef = if lock { crate::film::KODAK_GOLD_200_GRAIN } else { 0.0 };
+    // Grain stays free with the film look (its starting values are the film's).
+    let (gdef, cdef) = if film { (crate::film::KODAK_GOLD_200_GRAIN, crate::film::KODAK_GOLD_200_GRAIN_COLOR) } else { (0.0, d.grain_color) };
     Slider::new("Grain", &mut e.grain_amount, 0.0..=100.0, gdef).show(ui);
     Slider::new("Size", &mut e.grain_size, 0.0..=100.0, d.grain_size).secondary().show(ui);
     Slider::new("Roughness", &mut e.grain_roughness, 0.0..=100.0, d.grain_roughness).secondary().show(ui);
-    Slider::new("Color", &mut e.grain_color, 0.0..=100.0, d.grain_color).secondary().show(ui);
-    ui.add_space(4.0);
+    Slider::new("Color", &mut e.grain_color, 0.0..=100.0, cdef).secondary().show(ui);
+}
+
+fn glow(app: &mut LjosApp, ui: &mut egui::Ui) {
+    let lock = locked(app);
+    let e = &mut app.settings.effects;
+    let d = crate::settings::Effects::default();
     Slider::new("Glow", &mut e.glow_amount, 0.0..=100.0, 0.0).locked(lock).show(ui);
     Slider::new("Size", &mut e.glow_size, 0.0..=100.0, d.glow_size).secondary().locked(lock).show(ui);
     Slider::new("Threshold", &mut e.glow_threshold, 0.0..=100.0, d.glow_threshold).secondary().locked(lock).show(ui);
@@ -551,7 +604,8 @@ pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
         app.select_mask(None);
         return;
     }
-    let lock = film(app);
+    let is_film = film(app);
+    let mut unlocked = app.film_unlocked;
     let mut alt = Alt { held: ui.input(|i| i.modifiers.alt), req: None };
     let mode = app.mask_overlay_index(i).unwrap_or((0, 0));
     let mut remove = false;
@@ -605,6 +659,13 @@ pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
     s(Slider::new("Tint", &mut a.tint, -100.0..=100.0, 0.0).show(ui));
     widgets::rule(ui);
     s(Slider::new("Exposure", &mut a.exposure, -4.0..=4.0, 0.0).decimals(2).show(ui));
+    if is_film {
+        let tip = if unlocked { LOCK_TIP_OPEN } else { LOCK_TIP_CLOSED };
+        if widgets::lock_rule(ui, !unlocked, tip).clicked() {
+            unlocked = !unlocked;
+        }
+    }
+    let lock = is_film && !unlocked;
     s(Slider::new("Contrast", &mut a.contrast, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Highlights", &mut a.highlights, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Shadows", &mut a.shadows, -100.0..=100.0, 0.0).locked(lock).show(ui));
@@ -615,5 +676,6 @@ pub fn mask_panel(app: &mut LjosApp, ui: &mut egui::Ui) {
     s(Slider::new("Clarity", &mut a.clarity, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Dehaze", &mut a.dehaze, -100.0..=100.0, 0.0).locked(lock).show(ui));
     s(Slider::new("Saturation", &mut a.saturation, -100.0..=100.0, 0.0).locked(lock).show(ui));
+    app.film_unlocked = unlocked;
     app.alt_view = alt.req;
 }

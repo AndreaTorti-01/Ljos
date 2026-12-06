@@ -101,6 +101,34 @@ enum Drag {
     Pick { start: Pos2 },
 }
 
+/// GPU time the UI thread may wait for render tiles in one frame. Past it, the frame is
+/// drawn and the work goes on in the next ones, so the controls never wait for a render.
+const FRAME_BUDGET: Duration = Duration::from_millis(8);
+
+/// Whether the job's last submission is done on the GPU, waiting at most `wait`.
+fn gpu_done(gpu: &crate::gpu::Gpu, job: &render::Job, wait: Duration) -> bool {
+    job.submitted.clone().is_none_or(|i| gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: Some(wait) }).is_ok())
+}
+
+/// A quick render for a layer.
+struct Quick {
+    job: render::Job,
+    src: Arc<Source>,
+    key: ContentKey,
+    /// For the detail layer (else the whole-frame layer underneath).
+    detail: bool,
+    quality: Quality,
+    /// The rectangle asked for (the job's own is clamped to the frame).
+    want: [u32; 4],
+}
+
+struct HistJob {
+    key: ContentKey,
+    buf: wgpu::Buffer,
+    /// 0 pending, 1 mapped, 2 failed.
+    state: Arc<std::sync::atomic::AtomicU8>,
+}
+
 pub struct View {
     pub fit: bool,
     /// Physical screen px per full-resolution image px.
@@ -114,8 +142,12 @@ pub struct View {
     /// Whole frame at the fit scale, drawn under `detail` when zoomed in.
     base: Option<Layer>,
     job: Option<(render::Job, Arc<Source>, ContentKey)>,
+    /// Quick render on its way to a layer, advanced a few tiles per frame.
+    quick: Option<Quick>,
     pub hist: Option<Box<[u32; 1024]>>,
     hist_key: Option<ContentKey>,
+    /// Histogram being computed on the GPU (read when its buffer is mapped).
+    hist_job: Option<HistJob>,
     /// Small whole-frame renders for the histogram (own pool: other sizes than the view).
     hist_renderer: render::Renderer,
     drag: Option<Drag>,
@@ -132,7 +164,9 @@ impl Default for View {
             detail: None,
             base: None,
             job: None,
+            quick: None,
             hist: None,
+            hist_job: None,
             hist_key: None,
             hist_renderer: render::Renderer::new(),
             drag: None,
@@ -153,8 +187,10 @@ impl View {
     pub fn clear(&mut self) {
         self.reset();
         self.job = None;
+        self.quick = None;
         self.hist = None;
         self.hist_key = None;
+        self.hist_job = None;
     }
 
     /// 100 % around a frame point (0..1), or the center.
@@ -236,23 +272,42 @@ impl LjosApp {
 
     /// Renders `rect` of the frame at `ps` into a layer slot (texture ids are reused).
     #[allow(clippy::too_many_arguments)]
-    fn render_into(
-        &mut self,
-        wrs: &eframe::egui_wgpu::RenderState,
-        detail: bool,
-        src: &Source,
-        rs: &Settings,
-        key: &ContentKey,
-        ps: f32,
-        rect: [u32; 4],
-        quality: Quality,
-    ) {
+    /// Starts a quick render for a layer (see `advance_quick`).
+    #[allow(clippy::too_many_arguments)]
+    fn start_quick(&mut self, detail: bool, src: &Arc<Source>, rs: &Settings, key: &ContentKey, ps: f32, rect: [u32; 4], quality: Quality) {
         let film = self.film_lut();
         let opts = RenderOpts { scale: ps, quality, target: Target::Display, output: self.display.clone(), overlay: key.overlay, film };
-        let out = self.renderer.render(&self.gpu, src, rs, &opts, self.lens.as_ref(), Some(rect));
-        let frame = render::output_size(src, rs, ps);
-        let rect = [rect[0].min(frame.0 - 1), rect[1].min(frame.1 - 1), out.w, out.h];
-        self.set_layer(wrs, detail, out.texture, key.clone(), ps, frame, rect, quality);
+        let job = self.renderer.begin(&self.gpu, src, rs, &opts, self.lens.as_ref(), Some(rect));
+        self.view.quick = Some(Quick { job, src: src.clone(), key: key.clone(), detail, quality, want: rect });
+    }
+
+    /// Advances the quick render within the frame budget: a tile is submitted only once
+    /// the one before is done, so at most one tile is queued ahead of the UI's own
+    /// drawing. Returns true when the render was finished (and shown) this frame.
+    fn advance_quick(&mut self, wrs: &eframe::egui_wgpu::RenderState) -> bool {
+        let t0 = Instant::now();
+        loop {
+            let Some(q) = &mut self.view.quick else { return false };
+            if !gpu_done(&self.gpu, &q.job, FRAME_BUDGET.saturating_sub(t0.elapsed())) {
+                // Still running: the next frame checks again.
+                self.ctx.request_repaint();
+                return false;
+            }
+            if q.job.done() {
+                let q = self.view.quick.take().unwrap();
+                let frame = render::output_size(&q.src, &q.job.settings, q.job.opts.scale);
+                let (ps, rect) = (q.job.opts.scale, q.job.rect);
+                self.set_layer(wrs, q.detail, q.job.texture, q.key, ps, frame, rect, q.quality);
+                self.ctx.request_repaint();
+                return true;
+            }
+            if t0.elapsed() >= FRAME_BUDGET {
+                self.ctx.request_repaint();
+                return false;
+            }
+            let (src, job) = (q.src.clone(), &mut q.job);
+            self.renderer.step(&self.gpu, &src, job);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -284,8 +339,37 @@ impl LjosApp {
 
     /// Histogram of the photo as edited (crop included, no overlay), from a small
     /// quick render of the whole frame. It does not depend on the zoom or on the
-    /// progressive refinement, so it follows every edit at once and never jumps after.
+    /// progressive refinement, so it follows every edit and never jumps after. The UI
+    /// never waits for it: the result is read when the GPU is done, and the next one
+    /// starts then, from the settings of that moment.
     fn update_histogram(&mut self, src: &Source, path: &std::path::Path) {
+        use std::sync::atomic::Ordering;
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        if let Some(h) = &self.view.hist_job {
+            match h.state.load(Ordering::Acquire) {
+                0 => {
+                    self.ctx.request_repaint();
+                    return;
+                }
+                1 => {
+                    let h = self.view.hist_job.take().unwrap();
+                    let data = h.buf.slice(..).get_mapped_range().map(|d| render::histogram_parse(&d));
+                    h.buf.unmap();
+                    match data {
+                        Ok(d) => self.view.hist = Some(Box::new(d)),
+                        Err(e) => log::warn!("histogram: {e}"),
+                    }
+                    self.view.hist_key = Some(h.key);
+                    // The panel was drawn before the canvas this frame: show it next frame.
+                    self.ctx.request_repaint();
+                }
+                _ => {
+                    let h = self.view.hist_job.take().unwrap();
+                    log::warn!("histogram: buffer mapping failed");
+                    self.view.hist_key = Some(h.key);
+                }
+            }
+        }
         let key = ContentKey { path: path.to_path_buf(), settings: self.settings.clone(), display: self.display_id, overlay: (0, 0) };
         if self.view.hist_key.as_ref() == Some(&key) {
             return;
@@ -299,14 +383,20 @@ impl LjosApp {
         let r = &mut self.view.hist_renderer;
         match crate::catch(|| {
             let out = r.render(&gpu, src, &s, &opts, lens.as_ref(), None);
-            Ok(render::histogram(&gpu, &out.view, out.w, out.h))
+            Ok(render::histogram_submit(&gpu, &out.view, out.w, out.h))
         }) {
-            Ok(h) => self.view.hist = Some(Box::new(h)),
-            Err(e) => log::warn!("histogram: {e:#}"),
+            Ok(buf) => {
+                let state = Arc::new(std::sync::atomic::AtomicU8::new(0));
+                let st = state.clone();
+                buf.slice(..).map_async(wgpu::MapMode::Read, move |r| st.store(if r.is_ok() { 1 } else { 2 }, Ordering::Release));
+                self.view.hist_job = Some(HistJob { key, buf, state });
+                self.ctx.request_repaint();
+            }
+            Err(e) => {
+                log::warn!("histogram: {e:#}");
+                self.view.hist_key = Some(key);
+            }
         }
-        self.view.hist_key = Some(key);
-        // The panel was drawn before the canvas this frame: show the new one next frame.
-        self.ctx.request_repaint();
     }
 
     /// Brings the layers up to date for the current view; called once per frame.
@@ -353,6 +443,17 @@ impl LjosApp {
         {
             std::mem::swap(&mut self.view.detail, &mut self.view.base);
         }
+        // A quick render keeps going through content changes (it is shown, then the next
+        // one starts from the settings of that moment), so a slider drag shows a steady
+        // stream of renders. A change of photo or view geometry makes it useless.
+        let geom_ok = |q: &Quick| q.key.path == key.path && (q.job.opts.scale - ps).abs() < 1e-6 && q.want == want;
+        if self.view.quick.as_ref().is_some_and(|q| q.detail && !geom_ok(q)) || self.view.quick.as_ref().is_some_and(|q| q.key.path != key.path) {
+            self.view.quick = None;
+        }
+        if self.view.quick.is_some() && self.advance_quick(&wrs) {
+            // One render per frame at most: the next starts on the next frame.
+            return;
+        }
         let d_content = self.view.detail.as_ref().is_some_and(|d| d.key == key);
         let d_geom = self.view.detail.as_ref().is_some_and(|d| (d.ps - ps).abs() < 1e-6 && d.covers(want));
         if !(d_content && d_geom) {
@@ -361,13 +462,13 @@ impl LjosApp {
             let wait = d_content && moving && self.view.detail.is_some();
             if wait {
                 ctx.request_repaint_after(Duration::from_millis(60));
-            } else {
+            } else if self.view.quick.is_none() {
                 self.view.job = None;
                 let q = if full_now { Quality::Full } else { Quality::Fast };
-                self.render_into(&wrs, true, src, rs, &key, ps, want, q);
-                ctx.request_repaint();
+                self.start_quick(true, src, rs, &key, ps, want, q);
+                self.advance_quick(&wrs);
             }
-        } else if let Some((dps, rect)) = self.view.detail.as_ref().map(|d| (d.ps, d.rect))
+        } else if self.view.quick.is_none() && let Some((dps, rect)) = self.view.detail.as_ref().map(|d| (d.ps, d.rect))
             && self.view.detail.as_ref().is_some_and(|d| d.quality == Quality::Fast)
             && !interacting
             && self.view.job.as_ref().is_none_or(|(j, _, k)| *k != key || j.rect != rect || (j.opts.scale - dps).abs() > 1e-6)
@@ -388,6 +489,9 @@ impl LjosApp {
                 self.view.job = None;
             } else if busy {
                 ctx.request_repaint_after(Duration::from_millis(100));
+            } else if !gpu_done(&self.gpu, job, Duration::ZERO) {
+                // One tile at a time on the GPU, so the UI's drawing never queues behind more.
+                ctx.request_repaint_after(Duration::from_millis(15));
             } else if self.renderer.step(&self.gpu, jsrc, job) {
                 let (job, jsrc, jkey) = self.view.job.take().unwrap();
                 let frame = render::output_size(&jsrc, &job.settings, job.opts.scale);
@@ -403,14 +507,15 @@ impl LjosApp {
         // Refresh the whole-frame layer under a zoomed view once things are quiet.
         if !self.view.fit
             && self.view.job.is_none()
+            && self.view.quick.is_none()
             && !interacting
             && !moving
             && d_content
             && self.view.base.as_ref().is_none_or(|b| b.key != key || (b.ps - self.view.fit_zoom).abs() > 0.25 * self.view.fit_zoom)
         {
             let (fw, fh) = render::output_size(src, rs, fit_ps);
-            self.render_into(&wrs, false, src, rs, &key, fit_ps, [0, 0, fw, fh], Quality::Fast);
-            ctx.request_repaint();
+            self.start_quick(false, src, rs, &key, fit_ps, [0, 0, fw, fh], Quality::Fast);
+            self.advance_quick(&wrs);
         }
     }
 

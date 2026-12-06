@@ -104,6 +104,29 @@ Requested by the owner (requirements.md, fourth session):
 - **Windows.** GUI subsystem (no console); `ljos render` and `ljos settings` attach to
   the terminal they're run from. `build.rs` embeds `assets/ljos.ico` (from the logo).
 
+## Done (session 5, 2026-12)
+
+Requested by the owner (requirements.md, fifth session):
+
+- **Gold 200** starts at the measured grain: amount 53, color 100 (still editable). Its
+  free controls (white balance, exposure, sharpening and noise, vignette and grain, lens)
+  come first; below a rule with a lock come the locked ones. Clicking the lock frees
+  them all (also in the mask panel) until the next preset or photo. Editing one of them
+  shows "Custom".
+- **Sliders** are relative: pressing anywhere on the track starts from the current
+  value, the pointer hides, and each raw mouse count (`Event::MouseMoved`, the OS's
+  unaccelerated motion; pointer px as a fallback) is one step. On release the pointer
+  is put back on the handle (not possible on Wayland). The value box is only clicked to
+  type.
+- **No slider lag.** The histogram readback no longer blocks the UI thread (async
+  mapping), and preview tiles are submitted one at a time with an 8 ms wait budget per
+  frame (docs/architecture.md). On lavapipe, a drag of 50 counts in 1 s showed the right
+  value within a frame of the last move.
+- **Vignette** 0–100, dark only (positives from older sidecars are ignored).
+- **Lens:** the distortion and vignetting amount sliders are gone (always 100 %; the
+  `crs:` scales are written as 100); the two checkboxes sit below the lens menu.
+- **Panel order:** white balance, tone, presence, detail, effects, grading, HSL, lens.
+
 ## Known issues / next technical work
 
 - **Full-quality preview cost.** At fit, a full-quality render processes the whole sensor
@@ -150,6 +173,11 @@ Requested by the owner (requirements.md, fourth session):
   interop, and only Ljós's own `crs:` keys are ever replaced.
 - **Glow** moved from a display-referred screen blend to scene-linear halation, calibrated
   to spektrafilm.
+- **Session 5 choices** (revisit if wrong):
+  - Temperature (logarithmic) moves by a constant ratio per count, the one that is 1 K
+    at 2000 K (about 2.5 K per count at 5000 K); 1 K everywhere would need ~48 000
+    counts across the range.
+  - The film lock state is not saved: it closes again on the next photo or preset.
 - **Session 4 choices** (revisit if wrong):
   - No auto straighten. Horizon and line detectors (Hough or LSD with vanishing points,
     as in Lightroom's Upright) fail on photos without strong straight lines (portraits,
@@ -169,7 +197,7 @@ Requested by the owner (requirements.md, fourth session):
     applied); Auto and Gold 200 turn on lens + CA correction, sharpening 40 and auto NR.
   - Gold 200 also sets auto exposure (metering only; the film curve does the tones).
   - Presets and paste keep the crop and rotation; presets also keep masks.
-  - Grain stays at the film's 28 (42 until session 4) when re-applying Gold 200; double-click resets to it.
+  - Grain stays at the film's value (53 and color 100 since session 5; 28 in session 4) when re-applying Gold 200; double-click resets to it.
   - Gold 200 zeroes the mask adjustments it locks (keeps mask exposure and WB).
   - Paste keeps the target's lens choice. The first `.xmp2` of a photo with an Adobe
     `.xmp` starts from its edits and rating (the `.xmp` itself is never written).

@@ -27,6 +27,10 @@ below as the task needs them.
     many screenshots,
   - a final review pass.
 
+  Visual checks of the GUI (driving it with xdotool, taking and looking at screenshots)
+  always go to a Sonnet medium-effort subagent with the brief in docs/testing.md, never
+  in the main context. The main session only reads the subagent's report.
+
   Propose any other kind of subagent use before using it.
 - **Overnight sessions.** When the owner says they are away, don't stop for questions:
   make a reasonable choice, note it in docs/status.md, and list the questions at the end.

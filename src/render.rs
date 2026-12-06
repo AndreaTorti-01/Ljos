@@ -574,7 +574,8 @@ pub fn build_params(
     p.grade_x = [g.blending / 100.0, g.balance / 100.0, 0.0, 0.0];
 
     let e = &s.effects;
-    p.vignette = [e.vignette_amount / 100.0, e.vignette_midpoint / 100.0, e.vignette_roundness / 100.0, e.vignette_feather / 100.0];
+    // Only darkening vignettes (an older sidecar may hold a positive amount).
+    p.vignette = [e.vignette_amount.min(0.0) / 100.0, e.vignette_midpoint / 100.0, e.vignette_roundness / 100.0, e.vignette_feather / 100.0];
     p.vignette2 = [e.vignette_highlights / 100.0, ww as f32 / wh as f32, 0.0, 0.0];
     // Grain size in full-resolution pixels, relative to a 24 MP frame.
     let ref_scale = (ow.max(oh) as f32 / 6000.0).max(0.25);
@@ -809,6 +810,8 @@ pub struct Job {
     tiles: Vec<Tile>,
     next: usize,
     g: Globals,
+    /// The last submission of this job (prepass or tile).
+    pub submitted: Option<wgpu::SubmissionIndex>,
 }
 
 impl Job {
@@ -993,7 +996,7 @@ impl Renderer {
             }
             g.glow = Some(acc[0].clone());
         }
-        gpu.queue.submit([enc.finish()]);
+        let submitted = Some(gpu.queue.submit([enc.finish()]));
 
         // Tiles.
         let (margin, align) = margins(s, pscale, long);
@@ -1045,6 +1048,7 @@ impl Renderer {
             tiles,
             next: 0,
             g,
+            submitted,
         }
     }
 
@@ -1106,7 +1110,7 @@ impl Renderer {
                 }
             }
         }
-        gpu.queue.submit([enc.finish()]);
+        job.submitted = Some(gpu.queue.submit([enc.finish()]));
         job.next += 1;
         if job.done() {
             self.pool.release_unused();
@@ -1268,8 +1272,10 @@ mod tests {
     }
 }
 
-/// Histogram (R, G, B, luminance; 256 bins each) of a display texture.
-pub fn histogram(gpu: &Gpu, view: &wgpu::TextureView, w: u32, h: u32) -> [u32; 1024] {
+/// Histogram (R, G, B, luminance; 256 bins each) of a display texture: records and
+/// submits it, and returns the buffer it is copied to.
+/// Map it once the work is done and read it with `histogram_parse` (no wait here).
+pub fn histogram_submit(gpu: &Gpu, view: &wgpu::TextureView, w: u32, h: u32) -> wgpu::Buffer {
     let hist = gpu.storage(&vec![0u32; 1024], wgpu::BufferUsages::COPY_SRC);
     let rb = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("histo rb"),
@@ -1280,8 +1286,12 @@ pub fn histogram(gpu: &Gpu, view: &wgpu::TextureView, w: u32, h: u32) -> [u32; 1
     let mut enc = gpu.encoder();
     gpu.dispatch(&mut enc, "histo", &Binds::new().view(3, view).buf(15, &hist), w, h);
     enc.copy_buffer_to_buffer(&hist, 0, &rb, 0, 4096);
-    gpu.submit_wait(enc);
-    let data = gpu.read_buffer(&rb);
+    gpu.queue.submit(Some(enc.finish()));
+    rb
+}
+
+/// The histogram from the mapped bytes of a `histogram_submit` buffer.
+pub fn histogram_parse(data: &[u8]) -> [u32; 1024] {
     let mut out = [0u32; 1024];
     for (o, c) in out.iter_mut().zip(data.chunks_exact(4)) {
         *o = u32::from_le_bytes([c[0], c[1], c[2], c[3]]);

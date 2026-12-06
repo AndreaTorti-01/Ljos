@@ -87,7 +87,8 @@ mod tests {
         assert_eq!(k.film, FilmProfile::KodakGold200);
         assert_eq!(k.basic.wb_mode, WbMode::Auto);
         assert!(k.optics.enable_profile && k.optics.remove_ca);
-        assert_eq!(k.effects.grain_color, 0.0);
+        assert_eq!(k.effects.grain_amount, 53.0);
+        assert_eq!(k.effects.grain_color, 100.0);
         assert!(k.effects.grain_amount > 0.0 && k.effects.glow_amount > 0.0);
         let a = apply(Preset::Auto, None, &cur);
         assert_eq!(a.film, FilmProfile::None);

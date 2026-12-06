@@ -109,8 +109,8 @@ fn crs_fields(s: &Settings) -> Vec<(&'static str, String)> {
         ("ColorGradeBlending", f(g.blending)),
         ("SplitToningBalance", signed(g.balance)),
         ("LensProfileEnable", if s.optics.enable_profile { "1" } else { "0" }.into()),
-        ("LensProfileDistortionScale", f(s.optics.distortion)),
-        ("LensProfileVignettingScale", f(s.optics.vignetting)),
+        ("LensProfileDistortionScale", "100".into()),
+        ("LensProfileVignettingScale", "100".into()),
         ("AutoLateralCA", if s.optics.remove_ca { "1" } else { "0" }.into()),
         ("PostCropVignetteAmount", signed(e.vignette_amount)),
         ("PostCropVignetteMidpoint", f(e.vignette_midpoint)),
@@ -172,8 +172,6 @@ fn settings_from_crs(a: &BTreeMap<String, String>) -> Settings {
     set!(s.grading.highlights.lum, "ColorGradeHighlightLum");
     set!(s.grading.blending, "ColorGradeBlending");
     set!(s.grading.balance, "SplitToningBalance");
-    set!(s.optics.distortion, "LensProfileDistortionScale");
-    set!(s.optics.vignetting, "LensProfileVignettingScale");
     if let Some(v) = g("LensProfileEnable") {
         s.optics.enable_profile = v != 0.0;
     }
@@ -181,6 +179,8 @@ fn settings_from_crs(a: &BTreeMap<String, String>) -> Settings {
         s.optics.remove_ca = v != 0.0;
     }
     set!(s.effects.vignette_amount, "PostCropVignetteAmount");
+    // Only darkening vignettes.
+    s.effects.vignette_amount = s.effects.vignette_amount.min(0.0);
     set!(s.effects.vignette_midpoint, "PostCropVignetteMidpoint");
     set!(s.effects.vignette_roundness, "PostCropVignetteRoundness");
     set!(s.effects.vignette_feather, "PostCropVignetteFeather");

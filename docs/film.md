@@ -70,9 +70,8 @@ Gold 200, 6 µm per pixel (a 24 MP frame on 36 mm), flat 600×400 patches.
   - `noise_field_stats.py` computes the field statistics. The field std is ≈ 0.37, which
     `grain_field` divides out.
 - **Gold 200 values (measured):** amount 53 (→ 0.1325 at grey), size 15, roughness 0,
-  color 100. **The preset starts at amount 28, color 0** (`film::KODAK_GOLD_200_GRAIN`):
-  the owner wanted a bit less luminance grain and no color grain; the measured color
-  structure is still there on the Color slider (100 = measured).
+  color 100. The preset starts at these measured values (`film::KODAK_GOLD_200_GRAIN`,
+  `KODAK_GOLD_200_GRAIN_COLOR`); the sliders stay free.
 
 ## Glow / halation (`glow_*`, `gblur_*` kernels; blended in the tone pass)
 

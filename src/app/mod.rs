@@ -118,6 +118,22 @@ fn look(s: &Settings) -> Settings {
     l
 }
 
+/// The look without the controls that stay free with a film profile (white balance,
+/// exposure, detail, lens, vignette, grain): what the film look's lock protects.
+fn film_look(s: &Settings) -> Settings {
+    let mut l = look(s);
+    let d = Settings::default();
+    let b = &mut l.basic;
+    (b.wb_mode, b.temperature, b.tint, b.exposure) = (d.basic.wb_mode, d.basic.temperature, d.basic.tint, d.basic.exposure);
+    l.detail = d.detail.clone();
+    l.optics = d.optics.clone();
+    let (e, de) = (&mut l.effects, &d.effects);
+    (e.vignette_amount, e.vignette_midpoint, e.vignette_roundness, e.vignette_feather, e.vignette_highlights) =
+        (de.vignette_amount, de.vignette_midpoint, de.vignette_roundness, de.vignette_feather, de.vignette_highlights);
+    (e.grain_amount, e.grain_size, e.grain_roughness, e.grain_color) = (de.grain_amount, de.grain_size, de.grain_roughness, de.grain_color);
+    l
+}
+
 pub struct LjosApp {
     ctx: egui::Context,
     gpu: Gpu,
@@ -165,6 +181,8 @@ pub struct LjosApp {
     pub alt_view: Option<(u32, u32)>,
     /// A preset was applied this frame (the look changed but is not "Custom").
     pub preset_applied: bool,
+    /// The film look's locked controls were unlocked (until the next preset or photo).
+    pub film_unlocked: bool,
     /// Counts jumps of `settings` that are not edits (photo switch, undo, redo, paste).
     jumps: u64,
     status: String,
@@ -256,6 +274,7 @@ impl LjosApp {
             show_mask_overlay: false,
             alt_view: None,
             preset_applied: false,
+            film_unlocked: false,
             jumps: 0,
             status,
             status_time: Instant::now(),
@@ -335,6 +354,7 @@ impl LjosApp {
         self.selected_mask = None;
         self.selected_hsl = None;
         self.hsl_show = None;
+        self.film_unlocked = false;
         if matches!(self.tool, Tool::WbPicker | Tool::HslPicker) {
             self.tool = Tool::None;
         }
@@ -955,11 +975,14 @@ impl eframe::App for LjosApp {
         // A photo switch, undo, redo or paste replaced the settings: not an edit.
         if self.settings != before && self.jumps == jumps {
             self.last_edit = Instant::now();
-            // Leaving a preset by hand makes the look "Custom" (Kodak locks its look).
-            if !self.preset_applied
-                && !matches!(self.settings.preset, Preset::Custom | Preset::KodakGold200)
-                && look(&self.settings) != look(&before)
-            {
+            // Leaving a preset by hand makes the look "Custom". With Kodak, only the
+            // controls behind its lock leave it (the free ones are part of the look).
+            let left = match self.settings.preset {
+                Preset::Custom => false,
+                Preset::KodakGold200 => film_look(&self.settings) != film_look(&before),
+                _ => look(&self.settings) != look(&before),
+            };
+            if !self.preset_applied && left {
                 self.settings.preset = Preset::Custom;
             }
         }
