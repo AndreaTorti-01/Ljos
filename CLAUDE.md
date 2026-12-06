@@ -31,6 +31,10 @@ below as the task needs them.
   always go to a Sonnet medium-effort subagent with the brief in docs/testing.md, never
   in the main context. The main session only reads the subagent's report.
 
+  Every internet lookup (web search, fetching a page, reading online docs) goes through
+  its own Sonnet medium-effort subagent, separate from the testing one. The main session
+  never searches or fetches itself.
+
   Propose any other kind of subagent use before using it.
 - **Overnight sessions.** When the owner says they are away, don't stop for questions:
   make a reasonable choice, note it in docs/status.md, and list the questions at the end.
