@@ -74,7 +74,7 @@ impl<'a> Slider<'a> {
                 let lab = ui
                     .allocate_ui_with_layout(Vec2::new(lw, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_size(Vec2::new(lw, 18.0));
-                        ui.add(egui::Label::new(egui::RichText::new(label).font(font.clone()).color(color)).sense(Sense::click()).truncate())
+                        ui.add(egui::Label::new(egui::RichText::new(label).font(font.clone()).color(color)).sense(Sense::click()).selectable(false).truncate())
                     })
                     .inner;
                 let mut changed = false;
@@ -103,7 +103,8 @@ impl<'a> Slider<'a> {
                     })
                     .inner;
                 let track_hover = resp.hovered();
-                if resp.double_clicked() {
+                // egui's slider only senses drags: read the double click from the input.
+                if resp.hovered() && ui.input(|i| i.pointer.button_double_clicked(egui::PointerButton::Primary)) {
                     *v = default;
                     reset = true;
                     changed = true;

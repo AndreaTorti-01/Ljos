@@ -305,6 +305,8 @@ impl LjosApp {
             Err(e) => log::warn!("histogram: {e:#}"),
         }
         self.view.hist_key = Some(key);
+        // The panel was drawn before the canvas this frame: show the new one next frame.
+        self.ctx.request_repaint();
     }
 
     /// Brings the layers up to date for the current view; called once per frame.
