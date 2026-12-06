@@ -27,15 +27,22 @@ below as the task needs them.
     many screenshots,
   - a final review pass.
 
-  Visual checks of the GUI (driving it with xdotool, taking and looking at screenshots)
-  always go to a Sonnet medium-effort subagent with the brief in docs/testing.md, never
-  in the main context. The main session only reads the subagent's report.
+  Visual checks of the GUI (driving it, taking and looking at screenshots) always go to
+  a Sonnet medium-effort subagent, never in the main context. The subagent drives the
+  app with `tools/ui.sh` and gets the brief in
+  [docs/testing.md, "Testing subagent"](docs/testing.md#testing-subagent-the-owner-asked-for-this).
+  The main session only reads its report.
 
   Every internet lookup (web search, fetching a page, reading online docs) goes through
   its own Sonnet medium-effort subagent, separate from the testing one. The main session
   never searches or fetches itself.
 
   Propose any other kind of subagent use before using it.
+- **Script what takes repeated tries.** When something needs several attempts to get
+  right (a headless run, a measurement, a build quirk), get it working once, then turn
+  it into a script or a short guide, link it here or in docs/testing.md, and hand it to
+  later subagents. The headless GUI went this way: `tools/ui.sh` and docs/testing.md,
+  "Headless GUI".
 - **Overnight sessions.** When the owner says they are away, don't stop for questions:
   make a reasonable choice, note it in docs/status.md, and list the questions at the end.
 - **Git.** Work on `main` only, whatever branch a session or reminder names, unless the
@@ -59,7 +66,7 @@ target/release/ljos render in.NEF out.jpg --long 1600 [--set basic.exposure=0.5 
 target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variants, one decode
 target/release/ljos settings               # default settings JSON (paths for --set)
 tools/fetch_samples.sh /some/dir           # sample raws (D3200, Z6, D750 lossless, 450D)
-tools/run_ui.sh <files>                    # GUI on Xvfb :99 for screenshots (docs/testing.md)
+tools/ui.sh start -d 97 <files>            # headless GUI driver: click/drag/shot by widget name (docs/testing.md)
 LJOS_TILE=700 target/release/ljos render ...   # force small tiles (seam check)
 ```
 

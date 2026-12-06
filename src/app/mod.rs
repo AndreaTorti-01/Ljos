@@ -1009,6 +1009,7 @@ impl eframe::App for LjosApp {
                     .default_size(self.prefs.filmstrip_w.clamp(lo, hi))
                     .size_range(lo..=hi)
                     .show(ui, |ui| self.filmstrip(ui, true));
+                widgets::mark(ui, "filmstrip", r.response.rect);
                 self.prefs.filmstrip_w = r.response.rect.width().round().clamp(lo, hi);
             } else {
                 let (lo, hi) = FILMSTRIP_H;
@@ -1017,6 +1018,7 @@ impl eframe::App for LjosApp {
                     .default_size(self.prefs.filmstrip_h.clamp(lo, hi))
                     .size_range(lo..=hi)
                     .show(ui, |ui| self.filmstrip(ui, false));
+                widgets::mark(ui, "filmstrip", r.response.rect);
                 self.prefs.filmstrip_h = r.response.rect.height().round().clamp(lo, hi);
             }
         } else {
@@ -1044,6 +1046,7 @@ impl eframe::App for LjosApp {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         widgets::fit_begin(ui);
+                        widgets::mark(ui, "panel", ui.clip_rect());
                         if self.export.is_open() {
                             self.export_panel(ui);
                         } else if self.selected_mask.is_some() {
@@ -1066,6 +1069,7 @@ impl eframe::App for LjosApp {
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             let rect = ui.max_rect();
+            widgets::mark(ui, "canvas", rect);
             self.canvas(ui, frame);
             self.toast(ui, rect);
         });
@@ -1090,6 +1094,8 @@ impl eframe::App for LjosApp {
                 self.settings.preset = Preset::Custom;
             }
         }
+        widgets::mark_state(&ctx, "render", if self.rendering() { "busy" } else { "idle" });
+        widgets::dump_marks(&ctx);
         self.commit_history(false);
         if self.settings != self.saved && self.last_edit.elapsed() > Duration::from_millis(700) {
             self.save_now();

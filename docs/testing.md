@@ -60,52 +60,94 @@ convert full.jpg -crop 700x500+2600+1800 +repage crop.png      # 100% crops for 
 
 ## Headless GUI
 
+Drive the GUI with `tools/ui.sh`. It finds widgets by name in a map that Ljós writes,
+waits for renders to finish, and keeps each session apart on its own X display. Don't
+click at guessed coordinates or write your own xdotool loops: every pitfall below cost
+earlier sessions several tries, and the script already handles each one.
+
 ```bash
-tools/run_ui.sh /path/to/folder-or-files          # starts Xvfb :99 if needed, (re)starts the app
-export DISPLAY=:99
-W=$(xdotool search --name "Lj" | head -1); xdotool windowfocus $W   # REQUIRED before keys
-xdotool key c                                      # keys: ←/→, x reject, z fit/100%, c crop, Esc
-xdotool mousemove 1132 784; xdotool mousedown 1; sleep 0.3
-for p in "1100 760" "1000 670" "900 600"; do xdotool mousemove $p; sleep 0.3; done; xdotool mouseup 1
-sleep 3; import -window root shot.png              # wait ~1.5–4 s for a render first
+S=/tmp/qa; mkdir -p $S/raws; cp sample.NEF $S/raws/     # always a copy: Ljós writes sidecars
+tools/ui.sh start -d 97 $S/raws                         # Xvfb :97, waits for the photo and the first render
+export UI_DISPLAY=97                                     # every later command reads it
+tools/ui.sh map slider:                                  # what is on screen: name, x y w h, text
+tools/ui.sh drag Exposure 64                             # 64 steps = +0.10 EV
+tools/ui.sh value value:Exposure                         # "+0.10"
+tools/ui.sh type Contrast -20
+tools/ui.sh click "preset:Gold 200"
+tools/ui.sh find lock; tools/ui.sh click lock; tools/ui.sh value lock   # "open"
+tools/ui.sh shot $S/panel.png panel                      # cropped to the panel
+tools/ui.sh key Right                                    # next photo
+tools/ui.sh stop
 ```
 
-Gotchas:
+`tools/ui.sh` with no arguments prints every command. `start` takes `-z 1.25` (interface
+zoom), `-s 1.5` (`WINIT_X11_SCALE_FACTOR`) and `-g 1000x700` (window size).
 
-- **Focus.** There's no window manager, so keys reach the app only after
-  `xdotool windowfocus`.
-- **Slow frames.** Each frame takes 0.3–0.5 s, so drag with several small moves and short
-  sleeps. A press followed at once by a click can be missed.
-- **Size.** The window is 1500×950 on a 1600×1000 screen. Look at shots downscaled; crop
-  for detail.
-- **Logs.** The app log is in `$LJOS_LOG` (default `/tmp/ljos-ui.log`). Only the lavapipe
-  "software rasterizer" warning is expected there.
-- **Copy the samples first.** Work on a copy of the samples: the app writes `.xmp2`
-  sidecars, and rejects move files.
-- **Missing libraries.** A fresh container may need
-  `apt-get install mesa-vulkan-drivers xvfb xdotool imagemagick libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2`.
-- **Progressive rendering.** After an edit, the quick render appears first and the
-  full-quality one replaces it a few seconds later on lavapipe (one tile per frame).
-  Wait for it before judging sharpness or noise.
-- **Slider drags** are relative: press anywhere on the track (not on the label, which
-  ends about 100 px into the panel), then `xdotool mousemove_relative N 0`; N counts =
-  N steps. On release the pointer jumps back to the handle.
-- **Alt views.** `xdotool keydown alt`, wait for the render, screenshot, `keyup alt`.
+### Widget names
+
+With `LJOS_UI_DUMP=<file>` set, Ljós writes a tab-separated line per marked widget after
+each frame: name, x, y, w, h in physical pixels, and its text. `widgets::mark` adds one.
+
+| Name | What |
+|---|---|
+| `slider:<label>`, `value:<label>` | slider track and its number box (text = value) |
+| `preset:<label>` | Reset, Auto, Gold 200 |
+| `combo:white balance`, `item:<label>` | combo, and its items while it is open |
+| `combo:lens`, `check:<label>` | lens combo, checkboxes |
+| `lock` | film lock rule (text = `closed` or `open`) |
+| `button:<tooltip's first words>` | icon buttons, e.g. `button:Crop` |
+| `panel`, `canvas`, `filmstrip` | areas |
+| `render` | `busy` or `idle` |
+
+The panel scrolls, so only its visible rows are in the map: call `find <name>` first. A
+repeated name gets ` #2`, ` #3`.
+
+### Pitfalls the script handles
+
+- **Slow frames.** Lavapipe holds a frame for seconds during a full-quality tile, so a
+  press and release can land in one frame and do nothing. Every command waits for
+  `render idle` before and after. A Gold 200 full-quality render can take a minute, so
+  run long flows with a generous timeout or in the background.
+- **Lost raw motion.** Xvfb drops raw mouse motion, which slider drags use. `start` sets
+  `LJOS_POINTER_DRAG=1`, so drags count pointer motion instead.
+- **Window search.** `xdotool search --name "Ljós"` fails on the non-ASCII letter; the
+  script searches `^Lj`.
+- **Focus.** With no window manager, keys reach Ljós only after `xdotool windowfocus`.
+- **Shared displays.** Two sessions on one display steal each other's windows. Each
+  display gets its own `/tmp/ljos-ui-<display>/` with its config (preferences), a copy of
+  the binary (a rebuild doesn't change a running session), `log.txt` and `map.tsv`.
+- **Missing packages.** A fresh container may need
+  `apt-get install mesa-vulkan-drivers xvfb xdotool imagemagick x11-utils libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2`
+  (`x11-utils` has `xdpyinfo`).
+
+### Other notes
+
+- The window is 1500×950 on a 1600×1000 screen. Look at shots downscaled and crop for
+  detail, or pass a mark name to `shot`.
+- The quick render appears first and the full-quality one replaces it. `shot` waits for
+  `idle`, so the shot shows the final render.
+- Alt views: `UI_NOWAIT=1` and raw `xdotool keydown alt`, wait, `shot`, `keyup alt`.
+- Only the lavapipe "software rasterizer" warning is expected in `log.txt`.
+- Panel fit check, required for UI changes: shoot `panel` with `-z 1` and `-z 1.25` and
+  with `-s 1.5`, in normal and Gold 200 mode, and the mask and export panels.
+
+If a check still needs repeated tries, fix `tools/ui.sh` or this section rather than
+leaving the workaround in a report.
 
 ## Testing subagent (the owner asked for this)
 
-Hand repetitive UI flows and screenshot inspection to a **Sonnet, medium effort**
-general-purpose agent. Tell it:
+Hand GUI flows and screenshot inspection to a **Sonnet, medium effort** general-purpose
+agent. Paste it this brief, then the flows:
 
-- not to edit code,
-- how to run the app (above),
-- where to copy the samples,
-- the flows to check,
-- to report a PASS/FAIL table with screenshot paths, plus concrete bugs ordered by severity.
+> Don't edit code. Read the "Headless GUI" section of docs/testing.md and drive Ljós only
+> with `tools/ui.sh`; don't write your own xdotool loops. Use display <N> (`start -d <N>`,
+> `export UI_DISPLAY=<N>`); another session may be on other displays. Copy the samples
+> into your own folder first. Check values with `ui.sh value`, not only by eye. Look at
+> screenshots cropped to a mark. If a command fails, read `/tmp/ljos-ui-<N>/log.txt` and
+> `ui.sh map` before retrying. Report a PASS/FAIL table with screenshot paths, then bugs
+> ordered by severity, then any trouble with `tools/ui.sh` itself.
 
-The first session's brief covered 14 flows (the second session's 20 flows added wheel
-zoom, Alt views, undo/redo, copy/paste, presets and locks, filmstrip position, interface
-zoom and the export size estimate):
+Earlier briefs covered:
 
 - startup
 - navigation and per-photo edits
@@ -120,6 +162,9 @@ zoom and the export size estimate):
 - reject/move
 - export (EXIF/ICC)
 - Fit/100%/pan
+- wheel zoom, Alt views, undo/redo, copy/paste
+- filmstrip position and resizing, interface zoom
+- the export size estimate
 - logs and glitches
 
 Verify its claims before acting on them. In the first session it wrongly reported missing

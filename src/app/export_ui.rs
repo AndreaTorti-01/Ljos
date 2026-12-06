@@ -90,7 +90,9 @@ impl ExportUi {
         let b = egui::Button::new(RichText::new(format!("{}  Export", ph::EXPORT)).size(13.0).color(egui::Color32::from_rgb(30, 22, 12)))
             .fill(theme::ACCENT)
             .corner_radius(7);
-        if ui.add(b).on_hover_text("Export (JPEG, TIFF, PNG)").clicked() {
+        let r = ui.add(b).on_hover_text("Export (JPEG, TIFF, PNG)");
+        super::widgets::mark(ui, "button:Export", r.rect);
+        if r.clicked() {
             self.open = !self.open;
             self.conflict = None;
         }

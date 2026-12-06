@@ -150,6 +150,13 @@ Requested by the owner (requirements.md, fifth session):
 - **Top bar:** no logo or wordmark; on the right, the monitor profile's name (from its
   ICC description), or a discreet warning with "sRGB" when none was found or it can't
   be used.
+- **Fixes:** a panel-fit deadlock (black window), the first slider drag being lost
+  (slider ids shifted when "Custom" appeared above them; ids are now stable), and the
+  secondary slider indent.
+- **Headless testing:** `tools/ui.sh` drives the GUI by widget name from a map Ljós writes
+  with `LJOS_UI_DUMP`, and waits for renders (`render idle`). It replaces
+  `tools/run_ui.sh`. `LJOS_POINTER_DRAG=1` makes slider drags count pointer motion,
+  because Xvfb drops raw motion. Guide and subagent brief: docs/testing.md.
 
 ## Known issues / next technical work
 

@@ -151,7 +151,9 @@ fn presets(app: &mut LjosApp, ui: &mut egui::Ui) {
             };
             let on = app.settings.preset == p;
             let text = RichText::new(format!("{icon} {label}")).size(12.5);
-            if ui.add(egui::Button::selectable(on, text)).on_hover_text(tip).clicked() {
+            let b = ui.add(egui::Button::selectable(on, text)).on_hover_text(tip);
+            widgets::mark_text(ui, &format!("preset:{label}"), b.rect, if on { "selected" } else { "" });
+            if b.clicked() {
                 app.settings = crate::presets::apply(p, src.as_deref(), &app.settings);
                 app.preset_applied = true;
                 app.selected_hsl = None;
@@ -195,9 +197,11 @@ fn white_balance(app: &mut LjosApp, ui: &mut egui::Ui) {
         let combo = egui::ComboBox::from_id_salt("wb").width(110.0).selected_text(label(b.wb_mode)).show_ui(ui, |ui| {
             // Custom is where the sliders and the eyedropper lead, not a choice.
             for m in [WbMode::AsShot, WbMode::Auto, WbMode::Tungsten, WbMode::D50, WbMode::Daylight, WbMode::D65, WbMode::D75] {
-                ui.selectable_value(&mut b.wb_mode, m, label(m)).on_hover_text(tip(m));
+                let r = ui.selectable_value(&mut b.wb_mode, m, label(m)).on_hover_text(tip(m));
+                widgets::mark(ui, &format!("item:{}", label(m)), r.rect);
             }
         });
+        widgets::mark_text(ui, "combo:white balance", combo.response.rect, label(b.wb_mode));
         // The eyedropper sits at the right edge: room for it after the menu.
         widgets::need_to(ui, combo.response.rect.right() + ui.spacing().item_spacing.x + 30.0);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -407,7 +411,7 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
         widgets::need(ui, widgets::text_w(ui, &current, font) + extra);
         ui.horizontal(|ui| {
             ui.add_sized([40.0, 18.0], egui::Label::new(RichText::new("Lens").color(theme::TEXT)));
-            egui::ComboBox::from_id_salt("lens")
+            let r = egui::ComboBox::from_id_salt("lens")
                 .width(ui.available_width())
                 .height(320.0)
                 .selected_text(&current)
@@ -424,12 +428,15 @@ fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
                 })
                 .response
                 .on_hover_text(&tip);
+            widgets::mark_text(ui, "combo:lens", r.rect, &current);
         });
     }
     let r = ui.checkbox(&mut o.enable_profile, "Lens corrections").on_hover_text("Distortion and vignetting from the lens profile");
     widgets::need_to(ui, r.rect.right());
+    widgets::mark(ui, "check:Lens corrections", r.rect);
     let r = ui.checkbox(&mut o.remove_ca, "Remove chromatic aberration").on_hover_text("Color fringes along high-contrast edges, from the lens profile");
     widgets::need_to(ui, r.rect.right());
+    widgets::mark(ui, "check:Remove chromatic aberration", r.rect);
 }
 
 /// A shorter lens name: without the maker (when it is the camera's), bracketed codes,

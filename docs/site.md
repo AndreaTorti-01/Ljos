@@ -21,7 +21,7 @@ image is a real Ljós render or screenshot.
 | `bench-reset.webp` | `ljos render DSC_0059.NEF x.jpg --long 2000 --quality 85` with no sidecar |
 | `bench-gold.webp` | same, after Gold 200 was picked in the editor (the CLI reads the `.xmp2`) |
 | `gold-1to1.webp` | full-size Gold 200 render, `convert -crop 1200x800+2350+2050` |
-| `editor.webp`, `crop.webp` | `tools/run_ui.sh` screenshots, window area 1500×950 |
+| `editor.webp`, `crop.webp` | `tools/ui.sh shot` screenshots, window area 1500×950 |
 
 Photos: `cwebp -q 82 -m 6`. Screenshots: `cwebp -q 90 -sharp_yuv -m 6`. The fonts are
 `assets/fonts` compressed with `fontTools.ttLib.woff2`. The samples come from

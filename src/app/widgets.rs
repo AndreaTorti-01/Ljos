@@ -38,6 +38,7 @@ fn with_fit<R>(ctx: &egui::Context, f: impl FnOnce(&mut Fit) -> R) -> R {
 /// Starts measuring the panel's rows (call at the top of the panel's content).
 pub fn fit_begin(ui: &egui::Ui) {
     let left = ui.max_rect().left();
+    ui.ctx().data_mut(|d| d.remove::<SliderIds>(egui::Id::unique("ljos_slider_ids")));
     with_fit(ui.ctx(), |f| {
         f.left = left;
         f.need = 0.0;
@@ -50,19 +51,24 @@ pub fn fit_begin(ui: &egui::Ui) {
 /// the label column changes.
 pub fn fit_end(ui: &egui::Ui) -> f32 {
     let (used, room) = (ui.min_rect(), ui.max_rect());
-    with_fit(ui.ctx(), |f| {
+    // (No context call inside `with_fit`: it holds the context's lock.)
+    let (need, relayout) = with_fit(ui.ctx(), |f| {
         // Rows that fill the width end at the edge; only a wider one counts.
         if used.right() > room.right() + 0.5 {
             log::debug!("panel row wider than the panel: {:.0} > {:.0}", used.right() - f.left, room.width());
             f.need = f.need.max(used.right() - f.left);
         }
         let label = f.label.ceil();
-        if (label - f.label_col).abs() > 0.5 {
+        let changed = (label - f.label_col).abs() > 0.5;
+        if changed {
             f.label_col = label;
-            ui.ctx().request_discard("slider label column");
         }
-        f.need.ceil()
-    })
+        (f.need.ceil(), changed)
+    });
+    if relayout {
+        ui.ctx().request_discard("slider label column");
+    }
+    need
 }
 
 /// A row's natural content reaches `right` (screen x).
@@ -78,6 +84,23 @@ pub fn need(ui: &egui::Ui, w: f32) {
 /// Width of the slider label column (the longest label seen).
 pub fn label_col(ui: &egui::Ui) -> f32 {
     with_fit(ui.ctx(), |f| f.label_col).max(40.0)
+}
+
+/// Rows seen this frame per slider identity (to tell apart two "Detail" sliders).
+#[derive(Clone, Default)]
+struct SliderIds(std::collections::HashMap<egui::Id, u32>);
+
+/// A slider's id from what it is (label, range) and its rank among identical ones, not from its position: rows appearing above it ("Custom", an HSL point) don't
+/// change it.
+fn slider_id(ui: &egui::Ui, label: &str, lo: f32, hi: f32, secondary: bool) -> egui::Id {
+    let base = egui::Id::unique(("ljos_slider", label, lo.to_bits(), hi.to_bits(), secondary));
+    let n = ui.ctx().data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<SliderIds>(egui::Id::unique("ljos_slider_ids"));
+        let c = m.0.entry(base).or_insert(0);
+        *c += 1;
+        *c
+    });
+    base.with(n)
 }
 
 /// Width of a slider row (label column, track, value box).
@@ -145,6 +168,13 @@ struct TrackDrag {
     moved: bool,
 }
 
+/// Drags count pointer motion instead of raw mouse counts (`LJOS_POINTER_DRAG=1`): Xvfb
+/// loses raw motion events from xdotool, so the headless tests set it (tools/ui.sh).
+fn pointer_only() -> bool {
+    static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *P.get_or_init(|| std::env::var_os("LJOS_POINTER_DRAG").is_some_and(|v| v == "1"))
+}
+
 /// Step of a slider: one unit of the last shown decimal.
 pub fn slider_step(decimals: usize) -> f64 {
     10f64.powi(-(decimals as i32))
@@ -182,9 +212,11 @@ fn step_limits(start: f32, lo: f32, hi: f32, step: f64, log: bool) -> (f64, f64)
 /// The track: rail, fill up to the handle, handle. Returns the response and whether
 /// the value changed.
 #[allow(clippy::too_many_arguments)]
-fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
+fn track(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
     let h = ui.spacing().interact_size.y;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, h), Sense::click_and_drag());
+    // A stable id: the drag state must survive rows appearing above it mid-drag.
+    let (_, rect) = ui.allocate_space(Vec2::new(width, h));
+    let resp = ui.interact(rect, id, Sense::click_and_drag());
     let radius = h / 2.5;
     let x0 = rect.left() + radius;
     let x1 = rect.right() - radius;
@@ -197,15 +229,34 @@ fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64,
     let mut changed = false;
     let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
     let mut state: Option<TrackDrag> = ctx.data(|d| d.get_temp(id));
+    if state.is_some() || down {
+    }
     if down {
         let mut st = state.unwrap_or(TrackDrag { start: *v, steps: 0.0, raw: false, moved: false });
+        let first = state.is_none();
         let (raw, ptr) = ui.input(|i| {
-            let raw: f32 = i.events.iter().filter_map(|e| if let egui::Event::MouseMoved(d) = e { Some(d.x) } else { None }).sum();
-            let any_raw = i.events.iter().any(|e| matches!(e, egui::Event::MouseMoved(_)));
-            (any_raw.then_some(raw), i.pointer.delta().x * i.pixels_per_point)
+            // On the press frame, only the motion after the press counts (a slow frame
+            // can hold the press and the first moves together).
+            let mut after = !first;
+            let mut raw = None::<f32>;
+            for e in &i.events {
+                match e {
+                    egui::Event::PointerButton { pressed: true, button: egui::PointerButton::Primary, .. } => after = true,
+                    egui::Event::MouseMoved(d) if after && !pointer_only() => *raw.get_or_insert(0.0) += d.x,
+                    _ => {}
+                }
+            }
+            let ptr = if first {
+                match (i.pointer.interact_pos(), i.pointer.press_origin()) {
+                    (Some(p), Some(o)) => p.x - o.x,
+                    _ => 0.0,
+                }
+            } else {
+                i.pointer.delta().x
+            };
+            (raw, ptr * i.pixels_per_point)
         });
-        if state.is_some() {
-            // The press frame itself moves nothing.
+        {
             let d = match raw {
                 Some(r) => {
                     st.raw = true;
@@ -231,6 +282,7 @@ fn track(ui: &mut egui::Ui, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64,
         ctx.data_mut(|d| d.insert_temp(id, st));
         state = Some(st);
     } else if let Some(st) = state.take() {
+        log::debug!("track drag end: {} steps (raw {}), {} -> {}", st.steps, st.raw, st.start, *v);
         ctx.data_mut(|d| d.remove::<TrackDrag>(id));
         if st.moved {
             // Bring the pointer back where the handle now is.
@@ -299,7 +351,7 @@ impl<'a> Slider<'a> {
                     (FontId::proportional(12.5), theme::TEXT)
                 };
                 // Secondary rows are indented; their labels end at the same column.
-                let indent = if secondary { 10.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                let indent = if secondary { 10.0 } else { 0.0 };
                 if secondary {
                     ui.add_space(10.0);
                 }
@@ -315,7 +367,8 @@ impl<'a> Slider<'a> {
                 // Track.
                 let w = TRACK_W;
                 let fill = if secondary { Color32::from_rgb(92, 76, 56) } else { ui.visuals().selection.bg_fill };
-                let (mut resp, moved) = track(ui, v, lo, hi, step, grid, logarithmic, w, if secondary { 3.0 } else { 5.0 }, fill);
+                let id = slider_id(ui, label, lo, hi, secondary);
+                let (mut resp, moved) = track(ui, id, v, lo, hi, step, grid, logarithmic, w, if secondary { 3.0 } else { 5.0 }, fill);
                 changed |= moved;
                 let track_hover = resp.hovered();
                 if resp.double_clicked() {
@@ -324,15 +377,18 @@ impl<'a> Slider<'a> {
                     changed = true;
                 }
                 // Value box: click to type a value (no dragging).
-                let num = ui.add_sized(
-                    [VALUE_W, 18.0],
-                    egui::DragValue::new(v).range(range.clone()).fixed_decimals(decimals).suffix(suffix).speed(0.0),
-                );
+                let num = ui
+                    .push_id(id.with("value"), |ui| {
+                        ui.add_sized([VALUE_W, 18.0], egui::DragValue::new(v).range(range.clone()).fixed_decimals(decimals).suffix(suffix).speed(0.0))
+                    })
+                    .inner;
                 if num.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
                 }
                 let hot = lab_hover || track_hover || num.hovered() || resp.is_pointer_button_down_on() || num.has_focus();
                 need_to(ui, num.rect.right());
+                mark(ui, &format!("slider:{label}"), resp.rect);
+                mark_text(ui, &format!("value:{label}"), num.rect, &format!("{:.*}", decimals, *v));
                 let num = num.on_hover_text("Click to type a value. Double-click the slider or its name to reset.");
                 changed |= num.changed();
                 resp = resp.union(num);
@@ -544,17 +600,90 @@ pub fn lock_rule(ui: &mut egui::Ui, closed: bool, tip: &str) -> egui::Response {
     }
     p.text(c, egui::Align2::CENTER_CENTER, icon, FontId::proportional(16.0), col);
     ui.add_space(4.0);
+    mark_text(ui, "lock", r, if closed { "closed" } else { "open" });
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
 }
 
 /// Icon button (Phosphor glyph) with a tooltip.
 pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
-    ui.add(egui::Button::new(egui::RichText::new(icon).size(16.0))).on_hover_text(tip)
+    let r = ui.add(egui::Button::new(egui::RichText::new(icon).size(16.0))).on_hover_text(tip);
+    mark(ui, &format!("button:{}", tip_name(tip)), r.rect);
+    r
 }
 
 /// Toggleable icon button.
 pub fn icon_toggle(ui: &mut egui::Ui, on: bool, icon: &str, tip: &str) -> egui::Response {
-    ui.add(egui::Button::selectable(on, egui::RichText::new(icon).size(16.0))).on_hover_text(tip)
+    let r = ui.add(egui::Button::selectable(on, egui::RichText::new(icon).size(16.0))).on_hover_text(tip);
+    mark(ui, &format!("button:{}", tip_name(tip)), r.rect);
+    r
+}
+
+// ---- Widget map for headless tests (LJOS_UI_DUMP) ----
+//
+// With `LJOS_UI_DUMP=<file>`, every frame's named widgets are written to the file as
+// `name<TAB>x<TAB>y<TAB>w<TAB>h<TAB>text` lines in physical pixels (window coordinates;
+// text is a slider's value), so test
+// scripts click on "slider:Exposure" instead of guessing coordinates
+// (tools/ui.sh, docs/testing.md). Off otherwise: `mark` then does nothing.
+
+fn dump_path() -> Option<&'static std::path::PathBuf> {
+    static P: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    P.get_or_init(|| std::env::var_os("LJOS_UI_DUMP").map(Into::into)).as_ref()
+}
+
+#[derive(Clone, Default)]
+struct Marks(Vec<(String, Rect, String)>);
+
+/// The short name of a tooltip: its first line, up to a period or colon.
+fn tip_name(tip: &str) -> &str {
+    let l = tip.lines().next().unwrap_or("");
+    l.split(['.', ':', '(']).next().unwrap_or(l).trim()
+}
+
+/// Names a widget's rectangle for the test map (repeated names get " #2", " #3"…).
+pub fn mark(ui: &egui::Ui, name: &str, rect: Rect) {
+    mark_text(ui, name, rect, "");
+}
+
+/// `mark` with a text (a slider's value) as a last column.
+pub fn mark_text(ui: &egui::Ui, name: &str, rect: Rect, text: &str) {
+    if dump_path().is_none() || !ui.is_rect_visible(rect) {
+        return;
+    }
+    let rect = rect.intersect(ui.clip_rect());
+    ui.ctx().data_mut(|d| {
+        let m = d.get_temp_mut_or_default::<Marks>(egui::Id::unique("ljos_marks"));
+        let n = m.0.iter().filter(|(k, _, _)| k == name || k.starts_with(&format!("{name} #"))).count();
+        let key = if n == 0 { name.to_string() } else { format!("{name} #{}", n + 1) };
+        m.0.push((key, rect, text.to_string()));
+    });
+}
+
+/// A state line in the map (no rectangle), e.g. "render<TAB>busy".
+pub fn mark_state(ctx: &egui::Context, name: &str, text: &str) {
+    if dump_path().is_none() {
+        return;
+    }
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Marks>(egui::Id::unique("ljos_marks")).0.push((name.to_string(), Rect::ZERO, text.to_string())));
+}
+
+/// Writes the frame's map (call once at the end of a frame).
+pub fn dump_marks(ctx: &egui::Context) {
+    let Some(path) = dump_path() else { return };
+    let marks = ctx.data_mut(|d| std::mem::take(&mut d.get_temp_mut_or_default::<Marks>(egui::Id::unique("ljos_marks")).0));
+    let ppp = ctx.pixels_per_point();
+    let mut out = String::new();
+    for (k, r, t) in marks {
+        out.push_str(&format!("{k}\t{:.0}\t{:.0}\t{:.0}\t{:.0}\t{t}\n", r.min.x * ppp, r.min.y * ppp, r.width() * ppp, r.height() * ppp));
+    }
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    let mut last = LAST.lock().unwrap();
+    if *last != out {
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, &out).and_then(|_| std::fs::rename(&tmp, path)).is_ok() {
+            *last = out;
+        }
+    }
 }
 
 #[cfg(test)]

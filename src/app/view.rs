@@ -519,6 +519,18 @@ impl LjosApp {
         }
     }
 
+    /// Work on the photo is under way or due: loading, a quick render, the full-quality
+    /// refinement, the histogram (the test map's "render" state).
+    pub(super) fn rendering(&self) -> bool {
+        let v = &self.view;
+        !self.loading.is_empty()
+            || v.quick.is_some()
+            || v.job.is_some()
+            || v.hist_job.is_some()
+            || v.detail.as_ref().is_some_and(|d| d.quality == Quality::Fast)
+            || self.last_edit.elapsed() < Duration::from_millis(300)
+    }
+
     pub(super) fn canvas(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let avail = ui.available_rect_before_wrap();
         let ppp = ui.ctx().pixels_per_point();
