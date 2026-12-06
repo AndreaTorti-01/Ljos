@@ -176,7 +176,32 @@ Requested by the owner (requirements.md, fifth session):
   saying nothing is deleted, and an "Export and move" button. The move happens when
   the export starts (after the Replace / Keep both prompt, if any).
 
+## Done (session 8, 2026-12)
+
+- **Camera orientation** for every format. rawler 0.8 sets `RawImage::orientation`
+  only for DNG, so NEF, CR2, ARW and the rest showed sideways; the EXIF tag is read
+  instead (`raw::camera_orientation`).
+  - Sidecars written before this have no `geometry.exif_orientation`. `xmp::read`
+    converts them (`Settings::upgrade_orientation`):
+    - a photo already turned upright by hand keeps its view (its quarter turns
+      become 0);
+    - otherwise the photo turns upright, and its crop and masks turn with it.
+- **Auto exposure** is scene-aware (docs/color-and-tone.md, "Auto"). Night scenes
+  are darker (lux from EXIF). A large central bright area (a lit subject) is kept
+  from burning. Small lights, the sun and areas clipped in the raw are let go, and
+  the sky and windows still burn somewhat. Checked against the old Auto on 14
+  PlayRaw scenes (`tools/fetch_samples.sh <dir> hard`, docs/testing.md) and the four
+  samples.
+- `ljos render --preset auto|reset|gold200` applies a preset and prints the sliders.
+
 ## Known issues / next technical work
+
+- **Auto without EXIF exposure data** (a manual lens with no f-number, as in
+  `n3_rain.CR2` and `n4_sodium.CR2`) can't estimate lux, so a night scene is metered
+  as a day one, except for the low-key darkening.
+- **Auto white balance under sodium light** turns the scene blue (`n4_sodium.CR2`):
+  the near-neutral search has almost no neutral pixels under a near-monochromatic
+  lamp. Choosing the Sodium lamp preset by hand works.
 
 - **Full-quality preview cost.** At fit, a full-quality render processes the whole sensor
   (≈ 17 s for 24 MP on lavapipe, a fraction of a second on a real GPU). It runs one
@@ -222,6 +247,13 @@ Requested by the owner (requirements.md, fifth session):
   interop, and only Ljós's own `crs:` keys are ever replaced.
 - **Glow** moved from a display-referred screen blend to scene-linear halation, calibrated
   to spektrafilm.
+- **Session 8 choices** (revisit if wrong):
+  - Auto's constants are choices, tuned on 14 hard scenes: night darkening up to
+    1.5 EV, sky weight 0.12, burn weight 2.5, regions from 0.3–3 % of the frame
+    counted. The 200 lux → 0.1 lux span comes from Night Sight. The ±1 EV key range
+    narrows Reinhard's ±2 EV.
+  - Old sidecars: the view of a photo turned upright by hand is kept; one left
+    sideways is turned upright with its crop.
 - **Session 7 choices** (revisit if wrong):
   - Fluorescent is FL11 (tri-band, the common modern tube and compact bulb), not FL2
     (older cool white halophosphate).

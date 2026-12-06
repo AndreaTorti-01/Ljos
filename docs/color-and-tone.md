@@ -68,10 +68,33 @@ This is the camera-independent reference the owner asked for: tools never see ca
   - Clarity: mid-scale, midtone weighted.
   - Texture: fine scale.
   - Dehaze: dark-channel prior with an estimated airlight, transmission floor 0.3.
-- **Auto** (`auto.rs`) works on proxy luminance after white balance.
-  - Exposure brings the log-average to 0.095 (75% of the way, clamped to −3…+3.5 EV).
-  - Contrast follows the p10–p90 dynamic range.
-  - Highlights, shadows, whites and blacks come from percentiles.
+- **Auto** (`auto.rs`) works on the proxy after white balance. Exposure (`meter`) uses
+  percentiles only, so a few pixels never decide it:
+  1. **Mid-tones.** The center-weighted median luminance (a gaussian of σ 0.22 long
+     sides on a 0.25 floor; pixels clipped in the raw left out) goes 75 % of the way to
+     a key. The key is Reinhard's automatic key: 0.095 · 2^x, where x (−1…1) says where
+     the median sits between the 1st and 99th percentiles in log. Reinhard uses 4^x
+     around 0.18. The form is confirmed by US 7,636,496; the paper itself wasn't
+     reachable. A low-key scene (a few lights in the dark) gets a darker key and a
+     high-key one (snow) a brighter key.
+  2. **Night.** Scene illuminance comes from EXIF with the meter equation:
+     L = 12.5 · N² / (t · S) cd/m² at the metered 0.095, and E = π · L / 0.18 lux.
+     Between 200 lux and 0.1 lux the target drops by up to 1.5 EV (smoothstep in log
+     lux). That is the range where Night Sight (Liba et al. 2019) changes its tone
+     mapping; the 1.5 EV is a choice. At night, Shadows is scaled by 1 − 0.6·night,
+     and Whites and Blacks don't lift.
+  3. **Highlight protection.** The brightest channel is averaged over a grid of about
+     48 cells along the long side, leaving out pixels clipped in the raw. Cells mostly
+     clipped don't count: lowering the exposure recovers nothing there. The 98th
+     percentile of the cells, weighted by their unclipped pixels, may reach at most
+     3.0 EV over grey (just under raw clip, inside the tone curve's shoulder). A
+     small light is diluted in its cell, and a bright area under 2 % of the frame
+     doesn't count, so the sun, lamps and reflections never set the exposure.
+  4. The exposure is the lower of the two, at most 2.5 EV under the mid-tone one.
+  - Contrast follows the p10–p90 dynamic range. Highlights, Shadows, Whites and
+    Blacks come from percentiles at the final exposure.
+  - Checked on 14 PlayRaw scenes (`tools/fetch_samples.sh <dir> hard`) and the four
+    samples.
 - **Vibrance and saturation** (color pass, before HSL). Both scale OkLCh chroma.
   Saturation is uniform: `C·(1 + sat)`. Vibrance acts more on muted colors
   (`0.25 + 0.75·muted`, muted from chroma) and, when positive, spares skin hues (a

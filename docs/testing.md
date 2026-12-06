@@ -41,6 +41,31 @@ default render with NR, clarity, dehaze, glow, texture and lens corrections on. 
 | `lossless_compressed_14_bit.NEF` | D750 + Tamron 35 |
 | `_MG_7191.CR2` | 450D |
 
+`tools/fetch_samples.sh <dir> hard` also downloads 14 hard scenes for Auto into
+`<dir>/hard/`, from discuss.pixls.us PlayRaw threads (CC BY-SA unless noted; thread
+`https://discuss.pixls.us/t/<n>`):
+
+| File | Scene | Thread |
+|---|---|---|
+| `n1_prague.NEF` | night street, snow, sodium lamps | 40825 |
+| `n2_cat.NEF` | cat under street lamps, ISO 12800 | 25707 |
+| `n3_rain.CR2` | rainy night street | 27416 |
+| `n4_sodium.CR2` | buildings under a sodium lamp | 26925 |
+| `w1_museum.NEF` | living room with a sunlit window | 46127 |
+| `w2_hdr.CR3` | canyon, sunlit wall, shaded side | 52784 |
+| `s1_portrait.ARW` | indoor portrait, one light | 54329 |
+| `s2_golden.ARW` | sunlit shirt, shaded park behind | 54881 |
+| `b1_backlit.NEF` | family in shade, bright meadow | 23806 |
+| `b2_sacre.NEF` | backlit church | 15124 |
+| `u1_tosun.ARW` | street toward the sun | 35231 |
+| `u2_sunset.ARW` | sunset | 31974 |
+| `u3_monaco.RW2` | sunrise over mountains | 17228 |
+| `h1_beach.NEF` | beach, bright cumulus | 15398 |
+
+`ljos render in.NEF out.jpg --preset auto` applies Auto (also `reset`, `gold200`) and
+prints the sliders it set; `RUST_LOG=ljos::auto=debug` adds the metering: mid-tone and
+final exposure, the lux estimate and the bright regions.
+
 Keep raws and screenshots out of the repo: put them in the session scratchpad.
 
 ## CLI renders (preferred for pipeline changes)

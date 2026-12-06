@@ -64,8 +64,9 @@ cargo test --release                       # unit tests (color, tone, xmp, geome
 target/release/ljos <files or folders>     # GUI
 target/release/ljos render in.NEF out.jpg --long 1600 [--set basic.exposure=0.5 ...]
 target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variants, one decode
+target/release/ljos render in.NEF out.jpg --preset auto      # Auto as the button does it
 target/release/ljos settings               # default settings JSON (paths for --set)
-tools/fetch_samples.sh /some/dir           # sample raws (D3200, Z6, D750 lossless, 450D)
+tools/fetch_samples.sh /some/dir [hard]    # sample raws (D3200, Z6, D750 lossless, 450D); hard: 14 scenes for Auto
 tools/ui.sh start -d 97 <files>            # headless GUI driver: click/drag/shot by widget name (docs/testing.md)
 LJOS_TILE=700 target/release/ljos render ...   # force small tiles (seam check)
 ```

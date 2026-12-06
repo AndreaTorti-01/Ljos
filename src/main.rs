@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use ljos::{color, export, gpu::Gpu, lens::LensCorrection, raw, render, settings::Settings};
 
 fn usage() -> ! {
-    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
+    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--preset reset|auto|gold200] [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
     std::process::exit(2)
 }
 
@@ -24,6 +24,7 @@ fn cli_render(args: &[String]) -> Result<()> {
     let mut sets: Vec<String> = Vec::new();
     let mut variants: Option<String> = None;
     let mut estimate = false;
+    let mut preset = None;
     let mut i = 2;
     while i < args.len() {
         if args[i] == "--estimate" {
@@ -36,6 +37,14 @@ fn cli_render(args: &[String]) -> Result<()> {
             "--long" => o.long_edge = v.parse()?,
             "--quality" => o.quality = v.parse()?,
             "--set" => sets.push(v.clone()),
+            "--preset" => {
+                preset = Some(match v.as_str() {
+                    "reset" => ljos::settings::Preset::Reset,
+                    "auto" => ljos::settings::Preset::Auto,
+                    "gold200" => ljos::settings::Preset::KodakGold200,
+                    _ => bail!("unknown preset {v}"),
+                })
+            }
             "--variants" => variants = Some(std::fs::read_to_string(v)?),
             "--settings" => s = serde_json::from_str(&std::fs::read_to_string(v)?)?,
             "--space" => {
@@ -64,6 +73,13 @@ fn cli_render(args: &[String]) -> Result<()> {
     let src = render::load_source(&gpu, &rd)?;
     drop(rd);
     let t2 = t0.elapsed();
+    if let Some(p) = preset {
+        s = ljos::presets::apply(p, Some(&src), &s);
+        eprintln!(
+            "{p:?}: exposure {:+.2} contrast {} highlights {} shadows {} whites {} blacks {}",
+            s.basic.exposure, s.basic.contrast, s.basic.highlights, s.basic.shadows, s.basic.whites, s.basic.blacks
+        );
+    }
     if !sets.is_empty() {
         s = apply_sets(&s, &sets)?;
     }
