@@ -871,7 +871,8 @@ impl LjosApp {
             ),
             Monitor::Unusable(why) => (format!("{} sRGB", ph::WARNING_CIRCLE), Color32::from_rgb(196, 150, 80), why.clone()),
         };
-        ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(color)).selectable(false)).on_hover_text(tip);
+        let r = ui.add(egui::Label::new(egui::RichText::new(&text).size(11.5).color(color)).selectable(false)).on_hover_text(tip);
+        widgets::mark_text(ui, "monitor", r.rect, &text);
     }
 
     fn filmstrip(&mut self, ui: &mut egui::Ui, vertical: bool) {

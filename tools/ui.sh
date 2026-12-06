@@ -7,16 +7,17 @@
 #
 #   tools/ui.sh start [opts] <photos or folder>   opts: -d 97 (display) -z 1.25 (interface
 #                                                 zoom) -s 1.5 (scale factor) -g 1500x950
-#   tools/ui.sh map [pattern]          names, rectangles (x y w h, px) and values
+#   tools/ui.sh map [pattern]          names, rectangles (x y w h, px) and values (waits for idle)
 #   tools/ui.sh value <name>           text of a mark (slider value, selected item, lock)
 #   tools/ui.sh click <name>|<x> <y>   left click (waits for the frame)
 #   tools/ui.sh rclick <name>          right click
 #   tools/ui.sh drag <slider label> <counts>   relative slider drag, one count per step
 #   tools/ui.sh type <slider label> <value>    types a value into the slider's box
 #   tools/ui.sh key <keysym>           e.g. Right, Left, x, z, c, Escape, ctrl+z
-#   tools/ui.sh scroll <n>             wheel over the panel (n > 0 down, n < 0 up)
+#   tools/ui.sh scroll <n>|top|bottom  wheel over the panel (n > 0 down, n < 0 up)
 #   tools/ui.sh find <name>            scrolls the panel until <name> is fully visible
-#   tools/ui.sh hover <name>           moves the pointer there (tooltips)
+#   tools/ui.sh hover <name>|<x> <y>   moves the pointer there (tooltips)
+#   tools/ui.sh edge filmstrip <d>     drags the filmstrip's inner edge by d px (d > 0 grows it)
 #   tools/ui.sh resize <w> <h>         window size
 #   tools/ui.sh shot <file.png> [name] screenshot, optionally cropped to a mark (+8 px)
 #   tools/ui.sh wait [seconds]         default 2
@@ -25,8 +26,9 @@
 #
 # Names: "slider:Exposure", "value:Exposure", "preset:Gold 200", "lock",
 # "combo:white balance", "combo:lens", "check:Lens corrections", "button:<tooltip's
-# first words>", "panel", "canvas", "filmstrip". Repeated names get " #2", " #3".
-# `ui.sh map` lists what is on screen now (the panel only lists its visible rows).
+# first words>", "panel", "canvas", "filmstrip", "monitor". Repeated names get " #2".
+# `ui.sh map` lists what is on screen now (the panel only lists its visible rows);
+# click, drag, type and hover scroll the panel to a name that isn't on screen.
 #
 # The display is read from $UI_DISPLAY (default 97) by every command but start, which
 # takes -d. Several sessions can run side by side on different displays.
@@ -59,14 +61,21 @@ rect() {
     echo "$r"
 }
 center() { local r; r=$(rect "$1") || return 1; set -- $r; echo "$(($1 + $3 / 2)) $(($2 + $4 / 2))"; }
-need() { center "$1" || die "no widget named '$1' on screen (tools/ui.sh map; tools/ui.sh find '$1')"; }
+need() {
+    center "$1" 2>/dev/null && return 0
+    # Maybe a panel row scrolled out of view: look for it, then try again.
+    "$0" find "$1" >/dev/null 2>&1
+    center "$1" || die "no widget named '$1' (tools/ui.sh map)"
+}
 pause() { sleep "${1:-$STEP}"; }
 # Waits until the app has no rendering left ("render idle" in the map), at most 120 s.
 # On lavapipe a full-quality tile holds a frame for seconds: a click sent meanwhile
 # arrives with its release in the same frame and does nothing. UI_NOWAIT=1 skips it.
+alive() { pgrep -f "ljos-ui-$D/ljos" >/dev/null || die "Ljós isn't running on :$D; see $DIR/log.txt"; }
 idle() {
     [ "${UI_NOWAIT:-0}" = 1 ] && return 0
     for _ in $(seq 1 240); do
+        alive
         grep -q "^render	[^	]*	[^	]*	[^	]*	[^	]*	idle" "$MAP" 2>/dev/null && return 0
         sleep 0.5
     done
@@ -81,8 +90,9 @@ start)
     pkill -f "ljos-ui-$D/ljos" 2>/dev/null; sleep 0.3
     if ! pgrep -f "Xvfb :$D " >/dev/null; then
         Xvfb ":$D" -screen 0 1600x1000x24 >/dev/null 2>&1 &
-        for _ in $(seq 1 20); do xdpyinfo -display ":$D" >/dev/null 2>&1 && break; sleep 0.25; done
+        for _ in $(seq 1 40); do xdpyinfo -display ":$D" >/dev/null 2>&1 && break; sleep 0.25; done
     fi
+    xdpyinfo -display ":$D" >/dev/null 2>&1 || die "Xvfb :$D didn't start (a stale /tmp/.X$D-lock?)"
     # Own preferences: interface zoom set here, nothing shared with other sessions.
     printf '{"ui_zoom": %s}\n' "$zoom" > "$DIR/config/ljos/prefs.json"
     # A copy of the binary, so a rebuild during the session doesn't change it.
@@ -101,7 +111,7 @@ start)
     idle
     echo "display :$D  log $DIR/log.txt  map $MAP"
     ;;
-map) [ -f "$MAP" ] || die "no map"; if [ $# -ge 2 ]; then grep -i -- "$2" "$MAP"; else cat "$MAP"; fi ;;
+map) [ -f "$MAP" ] || die "no map"; idle; sleep 0.3; if [ $# -ge 2 ]; then grep -i -- "$2" "$MAP"; else cat "$MAP"; fi ;;
 value) [ -f "$MAP" ] || die "no map"; awk -F'\t' -v n="$2" '$1==n {print $6; exit}' "$MAP" ;;
 click | rclick)
     b=1; [ "$1" = rclick ] && b=3
@@ -125,7 +135,8 @@ type)
 key) idle; focus; xdotool key "$2"; pause; idle ;;
 scroll)
     xy=$(need panel) || exit 1
-    n=$2; b=5; [ "$n" -lt 0 ] && { b=4; n=$((-n)); }
+    n=$2; case $n in top) n=-80 ;; bottom) n=80 ;; esac
+    b=5; [ "$n" -lt 0 ] && { b=4; n=$((-n)); }
     idle; focus; xdotool mousemove $xy
     for _ in $(seq 1 "$n"); do xdotool click $b; sleep 0.08; done
     pause; idle
@@ -144,7 +155,21 @@ find)
     done
     die "'$2' not found in the panel"
     ;;
-hover) xy=$(need "$2") || exit 1; focus; xdotool mousemove $xy; pause 1.5 ;;
+hover)
+    if [ $# -ge 3 ]; then xy="$2 $3"; else xy=$(need "$2") || exit 1; fi
+    focus; xdotool mousemove $xy; pause 1.5
+    ;;
+edge)
+    # The resize grab zone is the first few pixels inside the filmstrip, on the side that
+    # faces the canvas: top when it is at the bottom, right when it is on the left.
+    [ "$2" = filmstrip ] || die "edge: only filmstrip"
+    r=$(rect filmstrip) || die "no filmstrip"; set -- "$2" "$3" $r
+    d=$2; x=$3; y=$4; w=$5; h=$6
+    if [ "$w" -gt "$h" ]; then gx=$((x + w / 2)); gy=$((y + 3)); dx=0; dy=$((-d)); else gx=$((x + w - 3)); gy=$((y + h / 2)); dx=$d; dy=0; fi
+    idle; focus; xdotool mousemove $gx $gy; pause 0.3; xdotool mousedown 1; pause 0.4
+    for i in 1 2 3 4 5; do xdotool mousemove $((gx + dx * i / 5)) $((gy + dy * i / 5)); sleep 0.15; done
+    pause 0.4; xdotool mouseup 1; pause; idle
+    ;;
 resize) xdotool windowsize "$(win)" "$2" "$3"; pause 2; idle ;;
 shot)
     idle
@@ -157,6 +182,11 @@ shot)
     ;;
 wait) sleep "${2:-2}" ;;
 idle) idle ;;
-stop) pkill -f "ljos-ui-$D/ljos"; pkill -f "Xvfb :$D " ; true ;;
+stop)
+    pkill -f "ljos-ui-$D/ljos"; pkill -f "Xvfb :$D "
+    # Wait for the server to exit, or the next start finds the display still taken.
+    for _ in $(seq 1 40); do pgrep -f "Xvfb :$D " >/dev/null || break; sleep 0.25; done
+    true
+    ;;
 *) sed -n '2,30p' "$0"; exit 2 ;;
 esac

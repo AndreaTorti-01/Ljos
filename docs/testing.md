@@ -96,11 +96,19 @@ each frame: name, x, y, w, h in physical pixels, and its text. `widgets::mark` a
 | `combo:lens`, `check:<label>` | lens combo, checkboxes |
 | `lock` | film lock rule (text = `closed` or `open`) |
 | `button:<tooltip's first words>` | icon buttons, e.g. `button:Crop` |
+| `button:Add a radial mask`, `button:Export` | open the mask and export panels |
+| `button:Back to the controls` | closes either of them |
 | `panel`, `canvas`, `filmstrip` | areas |
+| `monitor` | monitor profile indicator (text = what it shows) |
 | `render` | `busy` or `idle` |
 
-The panel scrolls, so only its visible rows are in the map: call `find <name>` first. A
-repeated name gets ` #2`, ` #3`.
+The panel scrolls, so only its visible rows are in the map. `click`, `drag`, `type` and
+`hover` scroll to a name that isn't on screen; `scroll top` and `scroll bottom` jump to
+the ends. A repeated name gets ` #2`, ` #3`. The export panel's controls have no marks
+yet: add them with `widgets::mark` when a check needs them.
+
+Other commands: `hover <x> <y>` for unmarked spots, and `edge filmstrip <d>`, which
+drags the filmstrip's inner edge by `d` px (positive grows it).
 
 ### Pitfalls the script handles
 
@@ -128,6 +136,8 @@ repeated name gets ` #2`, ` #3`.
   `idle`, so the shot shows the final render.
 - Alt views: `UI_NOWAIT=1` and raw `xdotool keydown alt`, wait, `shot`, `keyup alt`.
 - Only the lavapipe "software rasterizer" warning is expected in `log.txt`.
+- Sidecars in the photo folder keep the look across restarts: click `preset:Reset` or
+  delete the `.xmp2` files before a check that needs a clean photo.
 - Panel fit check, required for UI changes: shoot `panel` with `-z 1` and `-z 1.25` and
   with `-s 1.5`, in normal and Gold 200 mode, and the mask and export panels.
 
