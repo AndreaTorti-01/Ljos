@@ -19,7 +19,7 @@ use egui_phosphor::regular as ph;
 
 use super::widgets::{self, Slider, SliderOut};
 use super::{LjosApp, Tool, theme};
-use crate::settings::{FilmProfile, HslPoint, Mask, MaskShape, Preset, Settings, WbMode, MAX_HSL_POINTS, MAX_MASKS};
+use crate::settings::{FilmProfile, HslPoint, Mask, MaskShape, Preset, WbMode, MAX_HSL_POINTS, MAX_MASKS};
 
 /// Overlay modes (see `RenderOpts::overlay`).
 const HIGHLIGHTS: (u32, u32) = (3, 0);
@@ -517,33 +517,6 @@ const ASPECTS: [(&str, f32); 9] = [
     ("16 : 9", 16.0 / 9.0),
 ];
 
-/// Quarter turn of the whole edit: geometry and masks follow the picture.
-fn rotate_quarter(s: &mut Settings, clockwise: bool, ow: f32, oh: f32) {
-    let g = &mut s.geometry;
-    g.quarter_turns = (g.quarter_turns + if clockwise { 1 } else { 3 }) % 4;
-    let (cx, cy) = (g.crop_cx, g.crop_cy);
-    (g.crop_cx, g.crop_cy) = if clockwise { (1.0 - cy, cx) } else { (cy, 1.0 - cx) };
-    std::mem::swap(&mut g.crop_w, &mut g.crop_h);
-    if g.aspect > 0.0 {
-        g.aspect = 1.0 / g.aspect;
-    }
-    let long = ow.max(oh);
-    let (w, h) = (ow / long, oh / long);
-    let rot = |x: f32, y: f32| if clockwise { (h - y, x) } else { (y, w - x) };
-    for m in &mut s.masks {
-        match &mut m.shape {
-            MaskShape::Radial { cx, cy, angle, .. } => {
-                (*cx, *cy) = rot(*cx, *cy);
-                *angle += if clockwise { 90.0 } else { -90.0 };
-            }
-            MaskShape::Linear { x0, y0, x1, y1 } => {
-                (*x0, *y0) = rot(*x0, *y0);
-                (*x1, *y1) = rot(*x1, *y1);
-            }
-        }
-    }
-}
-
 /// Top bar: crop and straighten tools, quarter turns, aspect, crop reset.
 pub fn geometry_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
     let Some(src) = app.source() else { return };
@@ -558,10 +531,10 @@ pub fn geometry_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
         app.set_tool(if on { Tool::None } else { Tool::Straighten });
     }
     if widgets::icon_button(ui, ph::ARROW_ARC_LEFT, "Rotate left").clicked() {
-        rotate_quarter(&mut app.settings, false, ow, oh);
+        app.settings.rotate_quarter(false, ow, oh);
     }
     if widgets::icon_button(ui, ph::ARROW_ARC_RIGHT, "Rotate right").clicked() {
-        rotate_quarter(&mut app.settings, true, ow, oh);
+        app.settings.rotate_quarter(true, ow, oh);
     }
     let g = &mut app.settings.geometry;
     let cur = ASPECTS

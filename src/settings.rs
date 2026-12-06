@@ -270,6 +270,11 @@ pub struct Geometry {
     pub crop_h: f32,
     /// Aspect constraint (w/h) used by the crop tool; 0 = free.
     pub aspect: f32,
+    /// The crop and masks are relative to the camera's EXIF orientation. False only in
+    /// sidecars written before Ljós read it for non-DNG raws, whose crop and masks are
+    /// relative to the sensor (`xmp::read` converts them).
+    #[serde(default)]
+    pub exif_orientation: bool,
 }
 
 impl Default for Geometry {
@@ -282,6 +287,7 @@ impl Default for Geometry {
             crop_w: 1.0,
             crop_h: 1.0,
             aspect: 0.0,
+            exif_orientation: true,
         }
     }
 }
@@ -418,5 +424,131 @@ mod tests {
         let mut b = Basic { wb_mode: WbMode::Sodium, ..Default::default() };
         b.upgrade();
         assert_eq!(b.wb_mode, WbMode::Sodium);
+    }
+}
+
+impl Settings {
+    /// Turns the photo a quarter turn; the crop and masks turn with it. `ow`×`oh` is the
+    /// oriented size before the turn.
+    pub fn rotate_quarter(&mut self, clockwise: bool, ow: f32, oh: f32) {
+        let g = &mut self.geometry;
+        g.quarter_turns = (g.quarter_turns + if clockwise { 1 } else { 3 }) % 4;
+        let (cx, cy) = (g.crop_cx, g.crop_cy);
+        (g.crop_cx, g.crop_cy) = if clockwise { (1.0 - cy, cx) } else { (cy, 1.0 - cx) };
+        std::mem::swap(&mut g.crop_w, &mut g.crop_h);
+        if g.aspect > 0.0 {
+            g.aspect = 1.0 / g.aspect;
+        }
+        let long = ow.max(oh);
+        let (w, h) = (ow / long, oh / long);
+        let rot = |x: f32, y: f32| if clockwise { (h - y, x) } else { (y, w - x) };
+        for m in &mut self.masks {
+            match &mut m.shape {
+                MaskShape::Radial { cx, cy, angle, .. } => {
+                    (*cx, *cy) = rot(*cx, *cy);
+                    *angle += if clockwise { 90.0 } else { -90.0 };
+                }
+                MaskShape::Linear { x0, y0, x1, y1 } => {
+                    (*x0, *y0) = rot(*x0, *y0);
+                    (*x1, *y1) = rot(*x1, *y1);
+                }
+            }
+        }
+    }
+
+    /// Converts an edit saved when Ljós used `old_turns` as the camera orientation to
+    /// `new_turns` (the EXIF one). `w`×`h` is the sensor size. If the old view was already
+    /// upright (the photo was turned by hand), the view is kept. Otherwise the photo
+    /// turns upright and the crop and masks turn with it.
+    pub fn upgrade_orientation(&mut self, old_turns: u8, new_turns: u8, w: u32, h: u32) {
+        let g = &mut self.geometry;
+        if g.exif_orientation {
+            return;
+        }
+        g.exif_orientation = true;
+        let (old, new, qt) = (old_turns % 4, new_turns % 4, g.quarter_turns % 4);
+        // The same view as before: old + qt = new + qt'.
+        g.quarter_turns = (qt + 4 + old - new) % 4;
+        if (old + qt) % 4 == new {
+            return;
+        }
+        for _ in 0..(4 + new - old) % 4 {
+            let (ow, oh) = if (new + self.geometry.quarter_turns) % 2 == 1 { (h, w) } else { (w, h) };
+            self.rotate_quarter(true, ow as f32, oh as f32);
+        }
+    }
+}
+
+#[cfg(test)]
+mod orientation_tests {
+    use super::*;
+
+    fn old_edit(qt: u8) -> Settings {
+        let mut s = Settings::default();
+        s.geometry = serde_json::from_str(&format!(
+            r#"{{"quarter_turns":{qt},"crop_cx":0.25,"crop_cy":0.3,"crop_w":0.4,"crop_h":0.5,"aspect":1.5}}"#
+        ))
+        .unwrap();
+        s.masks.push(Mask {
+            name: "m".into(),
+            enabled: true,
+            shape: MaskShape::Radial { cx: 0.2, cy: 0.1, rx: 0.1, ry: 0.05, angle: 0.0, feather: 50.0, invert: false },
+            adjust: LocalAdjust::default(),
+        });
+        s
+    }
+
+    #[test]
+    fn old_sidecars_are_marked() {
+        assert!(!old_edit(0).geometry.exif_orientation);
+        assert!(Geometry::default().exif_orientation);
+        let s = serde_json::to_string(&Settings::default()).unwrap();
+        assert!(serde_json::from_str::<Settings>(&s).unwrap().geometry.exif_orientation);
+    }
+
+    #[test]
+    fn upright_by_hand_keeps_the_view() {
+        // Shot in portrait (EXIF 6, one turn); the user had turned it once by hand.
+        let mut s = old_edit(1);
+        let before = s.clone();
+        s.upgrade_orientation(0, 1, 6000, 4000);
+        assert_eq!(s.geometry.quarter_turns, 0);
+        assert_eq!((s.geometry.crop_cx, s.geometry.crop_cy, s.geometry.crop_w), (0.25, 0.3, 0.4));
+        assert_eq!(s.masks, before.masks);
+        assert!(s.geometry.exif_orientation);
+        // Converted once only.
+        s.upgrade_orientation(0, 1, 6000, 4000);
+        assert_eq!(s.geometry.quarter_turns, 0);
+    }
+
+    #[test]
+    fn sideways_edit_turns_upright_with_its_crop() {
+        let mut s = old_edit(0);
+        s.upgrade_orientation(0, 1, 6000, 4000);
+        let g = &s.geometry;
+        assert_eq!(g.quarter_turns, 0);
+        // One clockwise turn: (cx, cy) -> (1 - cy, cx), sizes and aspect swap.
+        assert_eq!((g.crop_cx, g.crop_cy, g.crop_w, g.crop_h), (0.7, 0.25, 0.5, 0.4));
+        assert!((g.aspect - 1.0 / 1.5).abs() < 1e-6);
+        // Masks are normalized by the long side: the sensor is 1 × 2/3, so a point
+        // (x, y) goes to (2/3 − y, x).
+        let MaskShape::Radial { cx, cy, angle, .. } = s.masks[0].shape else { panic!() };
+        assert!((cx - (2.0 / 3.0 - 0.1)).abs() < 1e-6 && (cy - 0.2).abs() < 1e-6);
+        assert_eq!(angle, 90.0);
+        // EXIF 8 (three turns) the same way.
+        let mut s = old_edit(0);
+        s.upgrade_orientation(0, 3, 6000, 4000);
+        assert_eq!(s.geometry.quarter_turns, 0);
+        assert_eq!((s.geometry.crop_cx, s.geometry.crop_cy), (0.3, 0.75));
+    }
+
+    #[test]
+    fn dng_and_landscape_are_unchanged() {
+        for (old, new) in [(1, 1), (0, 0), (2, 2)] {
+            let mut s = old_edit(1);
+            let before = s.geometry.clone();
+            s.upgrade_orientation(old, new, 6000, 4000);
+            assert_eq!(Geometry { exif_orientation: false, ..s.geometry.clone() }, before);
+        }
     }
 }

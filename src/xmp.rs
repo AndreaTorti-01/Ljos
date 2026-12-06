@@ -231,8 +231,20 @@ fn attrs(e: &BytesStart) -> BTreeMap<String, String> {
 }
 
 /// Reads settings from a sidecar. `Ok(None)` when there is none or it has no edits.
+/// Settings saved before Ljós read the camera's EXIF orientation are converted (see
+/// `Settings::upgrade_orientation`).
 pub fn read(raw: &Path) -> Result<Option<Settings>> {
-    Ok(read_sidecar(raw)?.settings)
+    let mut s = read_sidecar(raw)?.settings;
+    if let Some(s) = s.as_mut().filter(|s| !s.geometry.exif_orientation) {
+        match crate::raw::orientation_info(raw) {
+            Ok((exif, old, w, h)) => {
+                let turns = |o| crate::raw::orientation_parts(o).1;
+                s.upgrade_orientation(turns(old), turns(exif), w, h);
+            }
+            Err(e) => log::warn!("orientation of {}: {e:#}", raw.display()),
+        }
+    }
+    Ok(s)
 }
 
 /// What Ljos reads from a sidecar.

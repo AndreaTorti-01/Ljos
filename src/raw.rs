@@ -115,6 +115,27 @@ fn orientation_exif(o: Orientation) -> u16 {
     }
 }
 
+/// The camera's EXIF orientation. rawler fills `RawImage::orientation` only for DNG, so
+/// the EXIF tag (IFD0, as every format stores it) comes first.
+fn camera_orientation(md: Option<&rawler::decoders::RawMetadata>, img: &RawImage) -> u16 {
+    md.and_then(|m| m.exif.orientation)
+        .filter(|o| (1..=8).contains(o))
+        .unwrap_or_else(|| orientation_exif(img.orientation))
+}
+
+/// Without decoding the pixels: the camera's EXIF orientation, the orientation rawler
+/// reports (what Ljós used before it read the EXIF tag), and the size of the default
+/// crop in sensor orientation.
+pub fn orientation_info(path: &Path) -> Result<(u16, u16, u32, u32)> {
+    let src = RawSource::new(path).with_context(|| format!("opening {}", path.display()))?;
+    let dec = rawler::get_decoder(&src).map_err(|e| anyhow!("{e:?}"))?;
+    let params = RawDecodeParams::default();
+    let img = dec.raw_image(&src, &params, true).map_err(|e| anyhow!("{e:?}"))?;
+    let md = dec.raw_metadata(&src, &params).ok();
+    let (w, h) = img.crop_area.or(img.active_area).map(|r| (r.d.w, r.d.h)).unwrap_or((img.width, img.height));
+    Ok((camera_orientation(md.as_ref(), &img), orientation_exif(img.orientation), w as u32, h as u32))
+}
+
 fn rat(r: &rawler::formats::tiff::value::Rational) -> Option<f32> {
     if r.d == 0 { None } else { Some(r.n as f32 / r.d as f32) }
 }
@@ -162,6 +183,7 @@ pub fn decode(path: &Path) -> Result<RawData> {
     let img: RawImage = dec.raw_image(&src, &params, false).map_err(|e| anyhow!("decode failed: {e:?}"))?;
     let md = dec.raw_metadata(&src, &params).ok();
     let mut meta = md.as_ref().map(meta_from).unwrap_or_default();
+    let (orientation_flip, orientation_turns) = orientation_parts(camera_orientation(md.as_ref(), &img));
     if meta.make.is_empty() {
         meta.make = img.clean_make.clone();
         meta.model = img.clean_model.clone();
@@ -275,8 +297,8 @@ pub fn decode(path: &Path) -> Result<RawData> {
         white,
         wb_as_shot: wb,
         color_matrices,
-        orientation_turns: orientation_parts(orientation_exif(img.orientation)).1,
-        orientation_flip: orientation_parts(orientation_exif(img.orientation)).0,
+        orientation_turns,
+        orientation_flip,
         meta,
     })
 }
