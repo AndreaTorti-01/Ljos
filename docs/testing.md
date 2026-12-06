@@ -151,8 +151,9 @@ drags the filmstrip's inner edge by `d` px (positive grows it).
 
 ### Keeping a run short
 
-A run of five flows (session 7) took 11 minutes and 72 tool calls. Most of it went on
-retries and waits that are now gone or avoidable:
+A run of five flows (session 7) took 11 minutes and 72 tool calls, mostly retries and
+full-quality waits. The re-check, run with the quick preview and the rules below,
+took 4 minutes and 17 tool calls; the flows at zoom 1 took under a minute.
 
 - One `start` for the whole run: copy enough photos for every flow into one folder
   and put flows that move or delete files (reject, export and move) last.

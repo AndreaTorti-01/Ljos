@@ -161,6 +161,10 @@ find)
         local r p; r=$(rect "$1") || return 1; p=$(rect panel) || return 1
         set -- $r $p; [ "$2" -ge "$6" ] && [ $(($2 + $4)) -le $(($6 + $8)) ]
     }
+    # The ends first: rows at the bottom (lens) or top are found in one jump.
+    inside "$2" && { echo "found $2"; exit 0; }
+    "$0" scroll bottom >/dev/null; inside "$2" && { echo "found $2"; exit 0; }
+    "$0" scroll top >/dev/null
     for pass in down up; do
         for _ in $(seq 1 25); do
             inside "$2" && { echo "found $2"; exit 0; }
