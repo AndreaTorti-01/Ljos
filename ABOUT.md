@@ -9,8 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/AndreaTorti-01/Ljos" alt="GPL-3.0 license"></a>
-  <a href="https://andreatorti-01.github.io/Ljos/">Website</a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="GPL-3.0-or-later license"></a>
 </p>
 
 <p align="center">
@@ -88,7 +87,7 @@ Developer notes are in [CLAUDE.md](CLAUDE.md) and [docs/](docs/).
 - Adobe DNG SDK ACR3 default tone curve (`data/acr3_tone_curve.txt`), as distributed in RawTherapee (GPLv3).
 - rawler (LGPL-2.1) for decoding, moxcms for color management, mozjpeg for JPEG.
 - Manrope and Marcellus fonts (OFL), Phosphor icons.
-- Sample photos on this page and the website: [raw.pixls.us](https://raw.pixls.us), CC0.
+- Sample photos on this page: [raw.pixls.us](https://raw.pixls.us), CC0.
 
 ## License
 

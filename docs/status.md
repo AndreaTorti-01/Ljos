@@ -516,6 +516,12 @@ Requested by the owner (requirements.md, fifth session):
     `.xmp` starts from its edits and rating (the `.xmp` itself is never written).
   - Auto white balance: near-neutral pixel average, tint within ±15 of the camera's
     (plain grey world turned foliage scenes magenta).
+- **Releases**: the Release workflow (`.github/workflows/release.yml`, run by hand with a
+  version) builds Windows x86_64, Linux x86_64 and macOS arm64 and publishes them under
+  that tag. 1.0.0 is the first.
+- **README parked as `ABOUT.md`** so GitHub doesn't show it on the repository page. It
+  goes back to `README.md` when the owner says so. The website isn't published, and the
+  README doesn't link it until the owner says so.
 
 ## History
 
