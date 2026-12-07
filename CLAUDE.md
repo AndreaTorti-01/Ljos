@@ -65,7 +65,7 @@ below as the task needs them.
 
 ```bash
 cargo build --release
-cargo test --release                       # unit tests (color, tone, xmp, geometry, film LUT, marks)
+cargo test --release                       # unit tests (color, tone, xmp, geometry, perspective, film LUT, marks)
 target/release/ljos <files or folders>     # GUI
 target/release/ljos render in.NEF out.jpg --long 1600 [--set basic.exposure=0.5 ...]
 target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variants, one decode
@@ -84,15 +84,16 @@ render and about 30 s for a 24 MP export.
 | Path | What |
 |---|---|
 | `src/main.rs` | CLI (`render`, `settings`); with no subcommand it starts the GUI |
-| `src/raw.rs` | rawler decode, `PhotoMeta` (EXIF), embedded previews, orientation |
+| `src/raw.rs` | rawler decode, `PhotoMeta` (EXIF), embedded previews, orientation, read noise (`dark_noise`) |
 | `src/color.rs` | camera matrices into **linear ProPhoto D50** (working space), DNG temp/tint WB, output transforms + ICC |
-| `src/render.rs` | `load_source` (upload, demosaic, mips, noise estimate); `Renderer::begin/step/render` (tiled per-edit GPU pipeline, Fast/Full quality), `GpuParams`, `histogram` |
-| `src/shaders/*.wgsl` | `demosaic.wgsl` (RCD), `pipeline.wgsl` (all edit passes), `common.wgsl` |
+| `src/render.rs` | `load_source` (upload, speckles, demosaic, mips, noise estimate), `Source::with_speckles`; `Renderer::begin/step/render` (tiled per-edit GPU pipeline, Fast/Full quality), `GpuParams`, `perspective`, `histogram` |
+| `src/shaders/*.wgsl` | `demosaic.wgsl` (speckles, RCD), `pipeline.wgsl` (all edit passes), `common.wgsl` |
 | `src/gpu.rs` | device setup, kernel reflection via naga, `Binds` builder (default dummy bindings), readback, GPU error counter |
 | `src/tone.rs`, `src/auto.rs` | ACR3-based tone curve LUT; Auto tone |
 | `src/film.rs` | Kodak Gold 200 3D LUT (`data/kodak_gold_200.lut.gz`) and the profile's grain/glow presets |
 | `src/lens.rs` | lensfun DB (`data/lensfun-db.xml.gz`): camera/lens matching, distortion/TCA/vignetting |
 | `src/geometry.rs` | the crop the renderer uses (straighten auto-shrink) |
+| `src/perspective.rs` | guided perspective: guides → homography (virtual camera turn), frame fill |
 | `src/crop.rs` | crop editing math: move, resize, rotate, aspect, line-to-level (closed form, tested) |
 | `src/settings.rs` | `Settings` (serde; every struct `#[serde(default)]`) |
 | `src/xmp.rs` | `.xmp2` sidecar read/write: `crs:` fields (Lightroom compatible), `ljos:Settings` JSON, crop fields |

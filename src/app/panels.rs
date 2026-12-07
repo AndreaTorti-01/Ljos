@@ -387,6 +387,15 @@ fn detail(app: &mut LjosApp, ui: &mut egui::Ui, alt: &mut Alt) {
     alt.on(&o, LUMINANCE);
     Slider::new("Color noise", &mut d.nr_chroma, 0.0..=100.0, def.nr_chroma).show(ui);
     Slider::new("Detail", &mut d.nr_chroma_detail, 0.0..=100.0, def.nr_chroma_detail).secondary().show(ui);
+    ui.add_space(4.0);
+    Slider::new("Speckles", &mut d.speckles, 0.0..=100.0, def.speckles)
+        .show(ui)
+        .resp
+        .on_hover_text("Removes isolated bright and dark pixels (hot pixels, high-ISO speckles) from the raw data, before demosaicing.");
+    Slider::new("Shadow cast", &mut d.shadow_cast, 0.0..=100.0, def.shadow_cast)
+        .show(ui)
+        .resp
+        .on_hover_text("Removes the color cast, often magenta, that sensor noise leaves in the darkest areas of night and high-ISO photos.\nAt 100 the correction is the one the measured noise predicts.");
 }
 
 fn optics(app: &mut LjosApp, ui: &mut egui::Ui) {
@@ -533,6 +542,19 @@ pub fn geometry_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
     if widgets::icon_toggle(ui, on, ph::ANGLE, "Straighten (S).\nDraw a line along the horizon, or drag the dial below the photo.").clicked() {
         app.set_tool(if on { Tool::None } else { Tool::Straighten });
     }
+    let on = app.tool == Tool::Perspective;
+    if widgets::icon_toggle(
+        ui,
+        on,
+        ph::PERSPECTIVE,
+        "Perspective (P).
+Draw two lines along edges that should be vertical, two along edges that should be horizontal, or both.
+Drag an end or a line to move it; double-click it or press Delete to remove it.",
+    )
+    .clicked()
+    {
+        app.set_tool(if on { Tool::None } else { Tool::Perspective });
+    }
     if widgets::icon_button(ui, ph::ARROW_ARC_LEFT, "Rotate left").clicked() {
         app.settings.rotate_quarter(false, ow, oh);
     }
@@ -559,10 +581,19 @@ pub fn geometry_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
     })
     .response
     .on_hover_text("Aspect ratio");
-    let edited = app.settings.geometry != crate::settings::Geometry { quarter_turns: app.settings.geometry.quarter_turns, ..Default::default() };
-    if ui.add_enabled_ui(edited, |ui| widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, "Reset the crop and the angle")).inner.clicked() {
-        let q = app.settings.geometry.quarter_turns;
-        app.settings.geometry = crate::settings::Geometry { quarter_turns: q, ..Default::default() };
+    // In the perspective tool, the reset removes the guides; elsewhere it resets the
+    // crop and the angle and keeps them.
+    let g = &app.settings.geometry;
+    let guides = app.tool == Tool::Perspective;
+    let plain = crate::settings::Geometry { quarter_turns: g.quarter_turns, guides: g.guides.clone(), ..Default::default() };
+    let edited = if guides { !g.guides.is_empty() } else { *g != plain };
+    let tip = if guides { "Remove the perspective guides" } else { "Reset the crop and the angle" };
+    if ui.add_enabled_ui(edited, |ui| widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, tip)).inner.clicked() {
+        if guides {
+            app.settings.geometry.guides.clear();
+        } else {
+            app.settings.geometry = plain;
+        }
     }
 }
 

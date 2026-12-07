@@ -107,6 +107,28 @@ This is the camera-independent reference the owner asked for: tools never see ca
 - **Post-crop vignette.** Lightroom-like: amount, midpoint, roundness, feather, highlights.
   The positive amount is applied in the gamma domain.
 
+## Shadow cast
+
+Many cameras clip noise at black: Nikons of the D3200's generation write black level 0
+(the camera subtracts it and drops negative values), and Ljós clips at the black level
+of the others before demosaicing. Where the signal s is near black, the mean of the
+clipped samples is m = s·Φ(s/σ) + σ·φ(s/σ), not s: at s = 0 it is 0.40 σ. White
+balance multiplies red and blue by 1.5–2.5 against green, so the raised shadows turn
+magenta.
+
+- σ is the read noise per color, measured at load (`RawData::dark_noise`): on 32 px
+  blocks with 20–60 % of samples at or below black, σ = (q90 − q75) / 0.6071; the
+  median over blocks. On DSC_1018.NEF (D3200): 0.0093 R, 0.0106 G and B, of the raw
+  range.
+- In `resample`, m is the channel's 16 px mean (mip level 4). s comes from inverting
+  the formula with Newton's method (s ≥ 0, so m ≤ 0.40 σ gives s = 0), and m − s,
+  times the slider (100 = 1), is subtracted from the pixel. Past m = 6 σ the bias is
+  nil and nothing changes. Pixels may go negative; the noise reduction's
+  variance-stabilizing transform is odd, so they pass.
+- References: Foi, "Clipped noisy images: heteroskedastic modeling and practical
+  denoising", Signal Processing 89(12), 2009 (the clipped model); photonstophotos.net
+  (Nikon raw values are clipped at zero).
+
 ## Calibration constants worth knowing
 
 | Constant | Where | Meaning |

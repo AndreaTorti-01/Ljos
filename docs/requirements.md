@@ -224,3 +224,13 @@ The owner asked for these (several were first-session proposals):
 - **Filmstrip:** no dot on edited photos.
 - **Top bar:** the right-hand buttons together, the monitor profile to their left.
 - **Testing:** light by default (CLAUDE.md, "Testing is light by default").
+
+## Added in the eleventh session
+
+- **Perspective:** like Camera Raw's and Lightroom's, with only the guided mode: draw
+  the lines that should be straight, two vertical and two horizontal.
+- **Speckles:** a slider that removes salt-and-pepper noise, off unless set by hand,
+  with a method chosen after some research.
+- **Shadow cast:** in the same section, a slider against the magenta tint the owner's
+  D3200 leaves in the dark areas of night photos, which also helps other cameras with
+  the same problem.

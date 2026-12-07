@@ -40,6 +40,10 @@ struct Params {
     flags: vec4<u32>,        // film LUT on, _, _, _
     region: vec4<f32>,       // origin of the processed region in the whole frame (x, y), whole frame w, h
     basic3: vec4<f32>,       // vibrance, saturation (-1..1), _, _
+    persp0: vec4<f32>,       // homography frame px -> oriented px (rows); persp0.w = on
+    persp1: vec4<f32>,       // persp1.w = lod before the perspective's own scale
+    persp2: vec4<f32>,
+    shadow: vec4<f32>,       // shadow cast strength, read noise per channel (pre-multiplied)
 };
 
 @group(0) @binding(0) var<uniform> P: Params;

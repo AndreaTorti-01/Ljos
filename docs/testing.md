@@ -26,6 +26,9 @@ from Windows").
   dragging, knob, dial, line, dimming covers the outside once)
 - presets keep geometry and reset the look; EXIF orientations (mirrored ones too)
 - tile splitting covers the rectangle
+- perspective (`perspective.rs`): guides of a turned camera come out straight with the
+  right, a wrong or no focal length, with one kind only, the frame stays inside the
+  photo, straight guides change nothing
 - Gold 200 LUT sanity
 - marks move raw and sidecars between the folder and `ljos-done/`, `ljos-rejected/`;
   scans find photos in all three, and a single file after it moved; an Adobe `.xmp`

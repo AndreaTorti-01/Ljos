@@ -56,6 +56,10 @@ pub struct GpuParams {
     pub flags: [u32; 4],
     pub region: [f32; 4],
     pub basic3: [f32; 4],
+    pub persp0: [f32; 4],
+    pub persp1: [f32; 4],
+    pub persp2: [f32; 4],
+    pub shadow: [f32; 4],
 }
 
 #[repr(C)]
@@ -97,6 +101,7 @@ struct DemParams {
     black: [f32; 4],
     white: [f32; 4],
     pre: [f32; 4],
+    imp: [f32; 4],
 }
 
 fn row(m: &Mat3, i: usize) -> [f32; 4] {
@@ -127,6 +132,21 @@ pub struct Source {
     /// Camera orientation mirrors horizontally (before `turns`).
     pub flip: bool,
     pub proxy: Proxy,
+    /// The speckle removal this image was demosaiced with (`Detail::speckles`).
+    pub speckles: f32,
+    /// Read noise per color, as a fraction of the raw range (`RawData::dark_noise`).
+    pub read_noise: [f32; 3],
+    /// Focal length in px, from EXIF and the camera's crop factor.
+    pub focal_px: Option<f64>,
+    raw: std::sync::Arc<RawKeep>,
+}
+
+/// The raw samples on the GPU and their levels, kept to demosaic again when the
+/// speckle removal changes.
+struct RawKeep {
+    buf: wgpu::Buffer,
+    dp: DemParams,
+    layout: RawLayout,
 }
 
 impl Source {
@@ -187,12 +207,18 @@ impl Source {
     }
 }
 
-/// Uploads a decoded raw, demosaics it and measures its noise.
-pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
-    let (w, h) = (raw.width, raw.height);
-    if w > gpu.max_tex || h > gpu.max_tex {
-        anyhow::bail!("image {w}x{h} exceeds GPU texture limit {}", gpu.max_tex);
+/// ROAD threshold (in noise sigmas) of the speckle removal for `Detail::speckles`
+/// (0..100; 0 = off). An isolated pixel A sigmas off scores about 4·A, so the slider
+/// goes from outliers of 12 σ to outliers of 2.5 σ.
+pub fn speckle_threshold(amount: f32) -> f32 {
+    if amount <= 0.0 {
+        return 0.0;
     }
+    48.0 * (10.0f32 / 48.0).powf(amount.min(100.0) / 100.0)
+}
+
+/// Demosaics the raw samples into a new rgba16f texture with its mip chain.
+fn develop(gpu: &Gpu, keep: &RawKeep, w: u32, h: u32, speckles: f32, read_noise: [f32; 3]) -> (wgpu::Texture, u32) {
     let mips = (w.max(h) as f32 / 48.0).log2().floor().max(0.0) as u32 + 1;
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("source"),
@@ -207,33 +233,22 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
     let level_view = |l: u32| {
         tex.create_view(&wgpu::TextureViewDescriptor { base_mip_level: l, mip_level_count: Some(1), ..Default::default() })
     };
-    // Raw samples, packed two u16 per u32.
-    let mut packed: Vec<u32> = Vec::with_capacity(raw.data.len().div_ceil(2));
-    for ch in raw.data.chunks(2) {
-        packed.push(ch[0] as u32 | ((*ch.get(1).unwrap_or(&0) as u32) << 16));
+    let mut dp = keep.dp;
+    let t = speckle_threshold(speckles);
+    if t > 0.0 {
+        // Noise floor per color in the pre-multiplied mosaic: the read noise, at least
+        // one raw step.
+        let mut fl = [0.0f32; 3];
+        let range = (dp.white[0] - dp.black[0]).max(1.0);
+        for c in 0..3 {
+            fl[c] = read_noise[c].max(1.0 / range) * dp.pre[c];
+        }
+        dp.imp = [t, fl[0], fl[1], fl[2]];
     }
-    let lim = gpu.device.limits();
-    let need = (packed.len() * 4) as u64;
-    anyhow::ensure!(
-        need <= lim.max_storage_buffer_binding_size as u64 && need <= lim.max_buffer_size,
-        "raw data ({} MB) exceeds this GPU's buffer limit ({} MB)",
-        need >> 20,
-        (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) >> 20
-    );
-    let raw_buf = gpu.storage(&packed, wgpu::BufferUsages::empty());
-    let pre = raw.wb_as_shot;
-    let mut dp = DemParams {
-        size: [w, h, 0, 0],
-        black: raw.black,
-        white: raw.white,
-        pre: [pre[0], pre[1], pre[2], 1.0],
-        ..Default::default()
-    };
     let level0 = level_view(0);
     let mut enc = gpu.encoder();
-    match raw.layout {
-        RawLayout::Bayer(pat) => {
-            dp.pat = [pat[0] as u32, pat[1] as u32, pat[2] as u32, pat[3] as u32];
+    match keep.layout {
+        RawLayout::Bayer(_) => {
             let ub = gpu.uniform(&dp);
             let t = |n: &str, f| gpu.tex(n, w, h, f);
             let cfa = t("cfa", F::R32Float);
@@ -244,7 +259,14 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
             let v = |t: &wgpu::Texture| t.create_view(&Default::default());
             let (cfa_v, vh_v, gr_v, pq_v, rgb1_v) = (v(&cfa), v(&vh), v(&gr), v(&pq), v(&rgb1));
             let base = || Binds::new().buf(0, &ub);
-            gpu.dispatch(&mut enc, "prep", &base().buf(1, &raw_buf).view(7, &cfa_v), w, h);
+            gpu.dispatch(&mut enc, "prep", &base().buf(1, &keep.buf).view(7, &cfa_v), w, h);
+            let cfa_v = if dp.imp[0] > 0.0 {
+                let clean = v(&t("cfa2", F::R32Float));
+                gpu.dispatch(&mut enc, "impulse", &base().view(2, &cfa_v).view(7, &clean), w, h);
+                clean
+            } else {
+                cfa_v
+            };
             gpu.dispatch(&mut enc, "vh", &base().view(2, &cfa_v).view(7, &vh_v), w, h);
             gpu.dispatch(&mut enc, "green", &base().view(2, &cfa_v).view(3, &vh_v).view(7, &gr_v), w, h);
             gpu.dispatch(&mut enc, "pq", &base().view(2, &cfa_v).view(7, &pq_v), w, h);
@@ -259,7 +281,7 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
         }
         RawLayout::Rgb => {
             let ub = gpu.uniform(&dp);
-            gpu.dispatch(&mut enc, "prep_rgb", &Binds::new().buf(0, &ub).buf(1, &raw_buf).view(9, &level0), w, h);
+            gpu.dispatch(&mut enc, "prep_rgb", &Binds::new().buf(0, &ub).buf(1, &keep.buf).view(9, &level0), w, h);
         }
     }
     // Mip chain.
@@ -273,15 +295,17 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
         prev = cur;
     }
     gpu.submit_wait(enc);
-    drop(raw_buf);
+    (tex, mips)
+}
 
-    // CPU proxy from the mip level closest to 1024 px.
+/// CPU proxy from the mip level closest to 1024 px.
+fn read_proxy(gpu: &Gpu, tex: &wgpu::Texture, w: u32, h: u32, mips: u32) -> Proxy {
     let pl = (0..mips).find(|l| (w.max(h) >> l) <= 1024).unwrap_or(mips - 1);
     let (pw, ph) = ((w >> pl).max(1), (h >> pl).max(1));
     let proxy_tex = gpu.tex("proxy", pw, ph, F::Rgba16Float);
     let mut enc = gpu.encoder();
     enc.copy_texture_to_texture(
-        wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: pl, origin: Default::default(), aspect: Default::default() },
+        wgpu::TexelCopyTextureInfo { texture: tex, mip_level: pl, origin: Default::default(), aspect: Default::default() },
         proxy_tex.as_image_copy(),
         wgpu::Extent3d { width: pw, height: ph, depth_or_array_layers: 1 },
     );
@@ -289,7 +313,53 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
     let bytes = gpu.read_texture(&proxy_tex, 8);
     let f16 = |c: &[u8], i: usize| half::f16::from_le_bytes([c[2 * i], c[2 * i + 1]]).to_f32();
     let px = bytes.chunks_exact(8).map(|c| [f16(c, 0), f16(c, 1), f16(c, 2)]).collect();
-    let proxy = Proxy { w: pw, h: ph, px };
+    Proxy { w: pw, h: ph, px }
+}
+
+/// Focal length in px of a `w`×`h` image: EXIF focal length times the crop factor
+/// (lensfun's camera data), over the 35 mm diagonal.
+fn focal_px(meta: &PhotoMeta, w: u32, h: u32) -> Option<f64> {
+    let f = meta.focal_length.filter(|f| *f > 0.0)? as f64;
+    let crop = crate::lens::find_camera(&meta.make, &meta.model)?.crop;
+    (crop > 0.0).then(|| f * crop * (w as f64).hypot(h as f64) / 36f64.hypot(24.0))
+}
+
+/// Uploads a decoded raw, demosaics it and measures its noise.
+pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
+    let (w, h) = (raw.width, raw.height);
+    if w > gpu.max_tex || h > gpu.max_tex {
+        anyhow::bail!("image {w}x{h} exceeds GPU texture limit {}", gpu.max_tex);
+    }
+    // Raw samples, packed two u16 per u32.
+    let mut packed: Vec<u32> = Vec::with_capacity(raw.data.len().div_ceil(2));
+    for ch in raw.data.chunks(2) {
+        packed.push(ch[0] as u32 | ((*ch.get(1).unwrap_or(&0) as u32) << 16));
+    }
+    let lim = gpu.device.limits();
+    let need = (packed.len() * 4) as u64;
+    anyhow::ensure!(
+        need <= lim.max_storage_buffer_binding_size as u64 && need <= lim.max_buffer_size,
+        "raw data ({} MB) exceeds this GPU's buffer limit ({} MB)",
+        need >> 20,
+        (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) >> 20
+    );
+    let buf = gpu.storage(&packed, wgpu::BufferUsages::empty());
+    drop(packed);
+    let pre = raw.wb_as_shot;
+    let mut dp = DemParams {
+        size: [w, h, 0, 0],
+        black: raw.black,
+        white: raw.white,
+        pre: [pre[0], pre[1], pre[2], 1.0],
+        ..Default::default()
+    };
+    if let RawLayout::Bayer(pat) = raw.layout {
+        dp.pat = [pat[0] as u32, pat[1] as u32, pat[2] as u32, pat[3] as u32];
+    }
+    let keep = RawKeep { buf, dp, layout: raw.layout };
+    let read_noise = raw.dark_noise();
+    let (tex, mips) = develop(gpu, &keep, w, h, 0.0, read_noise);
+    let proxy = read_proxy(gpu, &tex, w, h, mips);
 
     let camera = CameraColor::new(&raw.color_matrices, raw.wb_as_shot);
     let as_shot_xy = camera.as_shot_xy();
@@ -308,6 +378,10 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
         turns: raw.orientation_turns,
         flip: raw.orientation_flip,
         proxy,
+        speckles: 0.0,
+        read_noise,
+        focal_px: focal_px(&raw.meta, w, h),
+        raw: std::sync::Arc::new(keep),
     };
     src.auto_xy = crate::auto::auto_white(&src);
     {
@@ -317,6 +391,46 @@ pub fn load_source(gpu: &Gpu, raw: &RawData) -> Result<Source> {
     src.noise = measure_noise(gpu, &src);
     log::debug!("noise table {:?}", src.noise);
     Ok(src)
+}
+
+impl Source {
+    /// The same photo demosaiced with another speckle removal.
+    pub fn with_speckles(&self, gpu: &Gpu, speckles: f32) -> Source {
+        let (tex, mips) = develop(gpu, &self.raw, self.w, self.h, speckles, self.read_noise);
+        let proxy = read_proxy(gpu, &tex, self.w, self.h, mips);
+        let view = tex.create_view(&Default::default());
+        let mut src = Source {
+            tex,
+            view,
+            w: self.w,
+            h: self.h,
+            mips,
+            camera: self.camera.clone(),
+            as_shot_xy: self.as_shot_xy,
+            auto_xy: self.auto_xy,
+            noise: self.noise,
+            meta: self.meta.clone(),
+            turns: self.turns,
+            flip: self.flip,
+            proxy,
+            speckles,
+            read_noise: self.read_noise,
+            focal_px: self.focal_px,
+            raw: self.raw.clone(),
+        };
+        src.noise = measure_noise(gpu, &src);
+        src
+    }
+}
+
+/// `src`, or the same photo demosaiced again if the settings ask for another speckle
+/// removal.
+pub fn source_for(gpu: &Gpu, src: std::sync::Arc<Source>, s: &Settings) -> std::sync::Arc<Source> {
+    if src.speckles == s.detail.speckles {
+        src
+    } else {
+        std::sync::Arc::new(src.with_speckles(gpu, s.detail.speckles))
+    }
 }
 
 /// Measures per-level wavelet noise on a central full-resolution crop.
@@ -479,10 +593,53 @@ pub fn invert_affine(a: &[[f32; 3]; 2]) -> [[f32; 3]; 2] {
     ]
 }
 
-/// Oriented px -> sensor px (ignoring lens distortion), for the eyedropper.
+/// Frame px (the oriented, perspective-corrected frame) -> sensor px (ignoring lens
+/// distortion), for the eyedropper.
 pub fn ori_to_sensor(src: &Source, s: &Settings, p: [f32; 2]) -> [f32; 2] {
+    let p = match perspective(src, s) {
+        Some(h) => {
+            let q = crate::perspective::map(&h, [p[0] as f64, p[1] as f64]);
+            [q[0] as f32, q[1] as f32]
+        }
+        None => p,
+    };
     let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.flip, src.w as f32, src.h as f32);
     apply_affine(&b, p)
+}
+
+/// The perspective guides in oriented px.
+pub fn guides_oriented(src: &Source, s: &Settings) -> Vec<[f64; 4]> {
+    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.flip, src.w as f32, src.h as f32);
+    let inv = invert_affine(&b);
+    let (sw, sh) = (src.w as f32, src.h as f32);
+    s.geometry
+        .guides
+        .iter()
+        .map(|g| {
+            let a = apply_affine(&inv, [g[0] * sw, g[1] * sh]);
+            let c = apply_affine(&inv, [g[2] * sw, g[3] * sh]);
+            [a[0] as f64, a[1] as f64, c[0] as f64, c[1] as f64]
+        })
+        .collect()
+}
+
+/// A segment in oriented px as stored in `Geometry::guides` (normalized sensor px).
+pub fn guide_from_oriented(src: &Source, s: &Settings, g: [f32; 4]) -> [f32; 4] {
+    let b = orient_affine(src.total_turns(s.geometry.quarter_turns), src.flip, src.w as f32, src.h as f32);
+    let a = apply_affine(&b, [g[0], g[1]]);
+    let c = apply_affine(&b, [g[2], g[3]]);
+    let (sw, sh) = (src.w as f32, src.h as f32);
+    [a[0] / sw, a[1] / sh, c[0] / sw, c[1] / sh]
+}
+
+/// Homography from frame px to oriented px for the settings' perspective guides; None
+/// without a correction.
+pub fn perspective(src: &Source, s: &Settings) -> Option<crate::perspective::M3> {
+    if s.geometry.guides.len() < 2 {
+        return None;
+    }
+    let (ow, oh) = src.oriented_size(s.geometry.quarter_turns);
+    crate::perspective::frame_to_oriented(&guides_oriented(src, s), ow as f64, oh as f64, src.focal_px)
 }
 
 /// Affine (2x3) mapping work px -> oriented px.
@@ -544,6 +701,20 @@ pub fn build_params(
     p.ori_to_src0 = [b[0][0], b[0][1], b[0][2], 0.0];
     p.ori_to_src1 = [b[1][0], b[1][1], b[1][2], 0.0];
     p.ori_size = [ow as f32, oh as f32, 1.0 / ow.max(oh) as f32, 0.0];
+    if let Some(h) = perspective(src, s) {
+        let r = |i: usize| [h[i][0] as f32, h[i][1] as f32, h[i][2] as f32];
+        let [a, b, c] = [r(0), r(1), r(2)];
+        p.persp0 = [a[0], a[1], a[2], 1.0];
+        p.persp1 = [b[0], b[1], b[2], lod];
+        p.persp2 = [c[0], c[1], c[2], 0.0];
+    }
+    // Shadow cast: strength and the read noise per channel in the demosaiced
+    // (pre-multiplied) image.
+    if s.detail.shadow_cast > 0.0 {
+        let pm = src.camera.pre_mul;
+        let rn = src.read_noise;
+        p.shadow = [s.detail.shadow_cast / 100.0, rn[0] * pm[0] as f32, rn[1] * pm[1] as f32, rn[2] * pm[2] as f32];
+    }
 
     // White balance.
     let xy = src.white_xy(s);

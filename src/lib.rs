@@ -11,6 +11,7 @@ pub mod jpeg;
 pub mod library;
 pub mod presets;
 pub mod lens;
+pub mod perspective;
 pub mod raw;
 pub mod render;
 pub mod settings;

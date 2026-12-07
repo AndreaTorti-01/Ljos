@@ -7,6 +7,7 @@ struct DemParams {
     black: vec4<f32>,  // per CFA position (or per channel for RGB data)
     white: vec4<f32>,
     pre: vec4<f32>,    // pre-multipliers per color channel
+    imp: vec4<f32>,    // speckles: ROAD threshold (in noise sigmas, 0 = off), noise floor per color
 };
 
 @group(0) @binding(0) var<uniform> D: DemParams;
@@ -67,6 +68,45 @@ fn prep_rgb(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 fn cf(p: vec2<i32>) -> f32 { return textureLoad(cfa_t, mirror(p), 0).r; }
 fn sq(x: f32) -> f32 { return x * x; }
+
+// Speckles (impulse noise) on the mosaic, before demosaicing spreads them into colored
+// blobs. The 8 same-color neighbors are at distance 2. The detector is ROAD (Garnett et
+// al. 2005): the sum of the 4 smallest absolute differences to them, large only when the
+// pixel differs from at least 5 of 8 neighbors, so edges and thin lines score low. It is
+// compared with the local noise: the neighbors' spread, at least the read noise. A pixel
+// above (or below) 7 of its 8 neighbors and past the threshold moves to their median,
+// with a soft switch over [T, 1.5 T].
+@compute @workgroup_size(16, 16)
+fn impulse(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let p = vec2<i32>(gid.xy);
+    if (p.x >= wh().x || p.y >= wh().y) { return; }
+    let v = cf(p);
+    var n = array<f32, 8>(
+        cf(p + vec2<i32>(-2, 0)), cf(p + vec2<i32>(2, 0)), cf(p + vec2<i32>(0, -2)), cf(p + vec2<i32>(0, 2)),
+        cf(p + vec2<i32>(-2, -2)), cf(p + vec2<i32>(2, -2)), cf(p + vec2<i32>(-2, 2)), cf(p + vec2<i32>(2, 2)));
+    var d: array<f32, 8>;
+    for (var i = 0; i < 8; i++) { d[i] = abs(n[i] - v); }
+    // Insertion sorts (8 values).
+    for (var i = 1; i < 8; i++) {
+        let a = n[i];
+        let b = d[i];
+        var j = i - 1;
+        while (j >= 0 && n[j] > a) { n[j + 1] = n[j]; j--; }
+        n[j + 1] = a;
+        j = i - 1;
+        while (j >= 0 && d[j] > b) { d[j + 1] = d[j]; j--; }
+        d[j + 1] = b;
+    }
+    let road = d[0] + d[1] + d[2] + d[3];
+    // Ranks 3 and 6 of 8 are about ±0.43 σ of a Gaussian.
+    let fl = D.imp[1u + D.pat[(u32(p.y) & 1u) * 2u + (u32(p.x) & 1u)]];
+    let sigma = max((n[5] - n[2]) / 0.86, max(fl, 1e-6));
+    let t = D.imp.x;
+    var w = smoothstep(t, 1.5 * t, road / sigma);
+    if (v <= n[6] && v >= n[1]) { w = 0.0; }
+    let med = 0.5 * (n[3] + n[4]);
+    textureStore(out_r, p, vec4<f32>(mix(v, med, w), 0.0, 0.0, 1.0));
+}
 
 fn hpf_v(p: vec2<i32>) -> f32 {
     let c = vec2<i32>(0, 1);

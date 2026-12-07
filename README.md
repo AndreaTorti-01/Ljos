@@ -32,7 +32,7 @@
 
 ### Pipeline
 
-Ljós decodes raws with rawler, demosaics with RCD and works in linear ProPhoto D50, as Lightroom does. Noise reduction, tone, color, HSL points, grading wheels, sharpening, lensfun corrections, vignette, grain and glow run as wgpu compute passes in Camera Raw's order. Nikon NEF gets the most testing.
+Ljós decodes raws with rawler, demosaics with RCD and works in linear ProPhoto D50, as Lightroom does. Noise reduction, tone, color, HSL points, grading wheels, sharpening, lensfun corrections, guided perspective, vignette, grain and glow run as wgpu compute passes in Camera Raw's order. Nikon NEF gets the most testing.
 
 ### Kodak Gold 200
 

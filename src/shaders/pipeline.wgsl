@@ -135,13 +135,54 @@ fn tca_scale(rd: f32, red: bool) -> f32 {
     return b * rd * rd + c * rd + v;
 }
 
+// Perspective: frame px -> oriented px.
+fn persp(f: vec2<f32>) -> vec2<f32> {
+    let q = vec3<f32>(f, 1.0);
+    let w = dot(P.persp2.xyz, q);
+    return vec2<f32>(dot(P.persp0.xyz, q), dot(P.persp1.xyz, q)) / w;
+}
+
+// Standard normal CDF for t >= 0 (Abramowitz & Stegun 7.1.26, error < 1.5e-7).
+fn norm_cdf(t: f32) -> f32 {
+    let x = t * 0.70710678;
+    let k = 1.0 / (1.0 + 0.3275911 * x);
+    let poly = k * (0.254829592 + k * (-0.284496736 + k * (1.421413741 + k * (-1.453152027 + k * 1.061405429))));
+    return 0.5 * (2.0 - poly * exp(-x * x));
+}
+
+// Bias that clipping at zero adds to the local mean m of a signal s ≥ 0 with Gaussian
+// noise σ: m = s·Φ(s/σ) + σ·φ(s/σ). Inverted for s by Newton's method (convex,
+// increasing, started above the root); s = 0 when m is at or below σ·φ(0).
+fn clip_bias(m: f32, sigma: f32) -> f32 {
+    if (sigma <= 0.0) { return 0.0; }
+    let mu = m / sigma;
+    if (mu >= 6.0) { return 0.0; }
+    if (mu <= 0.39894228) { return m; }
+    var t = mu;
+    for (var i = 0; i < 8; i++) {
+        let h = t * norm_cdf(t) + 0.39894228 * exp(-0.5 * t * t);
+        t = max(t - (h - mu) / max(norm_cdf(t), 1e-4), 0.0);
+    }
+    return m - sigma * t;
+}
+
 @compute @workgroup_size(16, 16)
 fn resample(@builtin(global_invocation_id) gid: vec3<u32>) {
     let px = vec2<i32>(gid.xy);
     if (px.x >= work_size().x || px.y >= work_size().y) { return; }
     let p = vec2<f32>(px) + 0.5;
-    let s = ori_to_src(out_to_ori(p));
-    let lod = P.src_size.w;
+    var o = out_to_ori(p);
+    var lod = P.src_size.w;
+    if (P.persp0.w > 0.5) {
+        // Mip level from the local area scale of the homography.
+        let q = persp(o);
+        let qx = persp(o + vec2<f32>(1.0, 0.0)) - q;
+        let qy = persp(o + vec2<f32>(0.0, 1.0)) - q;
+        let l = P.persp1.w + 0.5 * log2(max(abs(qx.x * qy.y - qx.y * qy.x), 1e-8));
+        lod = select(0.0, l, l > 0.5);
+        o = q;
+    }
+    let s = ori_to_src(o);
     let center = P.lens_norm.yz;
     let norm = P.lens_norm.x;
     var rgb: vec3<f32>;
@@ -168,6 +209,15 @@ fn resample(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     } else {
         rgb = sample_src(s, lod);
+    }
+    // Shadow cast: remove the bias of noise clipped at black from each channel, given
+    // the local mean (a 16 px average from the mip chain).
+    if (P.shadow.x > 0.0) {
+        let size = vec2<f32>(P.src_size.xy);
+        let m = textureSampleLevel(t_src, samp, s / size, max(4.0, lod + 1.0)).rgb;
+        for (var c = 0; c < 3; c++) {
+            rgb[c] -= P.shadow.x * clip_bias(m[c], P.shadow[c + 1]);
+        }
     }
     // White balance (raw-domain gains) and highlight clipping to neutral.
     var b = min(rgb * P.wb_k.xyz, vec3<f32>(P.wb_k.w));

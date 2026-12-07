@@ -5,8 +5,11 @@
 ```
 raw file ──rawler──▶ RawData (u16 CFA, crop, black/white, WB, matrices, PhotoMeta)       raw.rs
    └─ load_source (once per photo) ──▶ Source                                             render.rs
-        upload packed u16 → RCD demosaic on GPU (WB pre-multiplied) → rgba16f + mip chain
-        proxy (small CPU copy for Auto tone / auto WB), per-level noise estimate
+        upload packed u16 → [speckle pass] → RCD demosaic on GPU (WB pre-multiplied)
+        → rgba16f + mip chain; proxy (small CPU copy for Auto tone / auto WB), per-level
+        noise estimate, read noise per color (CPU, `RawData::dark_noise`)
+   └─ Source::with_speckles: the raw samples stay on the GPU; a Speckles change
+        demosaics them again into a new Source (app: "developer" thread)
    └─ Renderer::begin/step (tiles) or render(settings, RenderOpts{scale, quality,
         target, output, overlay, film}, rect) ─▶ texture                                   render.rs
         display: rgba8unorm (encoded); export: rgba16uint, read back → export.rs
@@ -64,9 +67,13 @@ The stages follow the Lightroom/ACR order. The numbers match the section comment
 shader.
 
 1. **`resample`.**
-   - Geometry: orientation, quarter turns, straighten/crop affine.
+   - Geometry: straighten/crop affine into the frame, perspective homography from the
+     frame into the oriented photo (`render::perspective`, mip level from its local
+     scale), orientation and quarter turns.
    - Lens corrections from lensfun: distortion, TCA, vignetting.
    - Sampling: Catmull-Rom, or trilinear from the mip chain when downscaling.
+   - Shadow cast: the bias of noise clipped at black is removed per channel, from the
+     local mean (mip level 4) and the read noise.
    - Color: white-balance gains with a neutral highlight clip (`wb_split`), then the camera
      matrix into linear ProPhoto.
 2. **Noise reduction** (`nr_fwd`, `nr_level`, `nr_stats`, `nr_inv`).
@@ -149,6 +156,9 @@ shader.
   redrawn at once (`request_discard`). Slider labels share a column as wide as the
   longest one; tracks are 112 px. It shows the editing controls, or the
   selected mask's controls, or the export settings.
+- **Perspective tool** (`Tool::Perspective`, `view.rs` `guides_overlay`): the preview
+  renders the photo without perspective or crop; guides are edited in oriented px and
+  stored in normalized sensor px. The crop tool renders the corrected frame.
 - **Single `LjosApp` state.** It holds the photos list, current settings plus last-saved
   copy, per-photo undo/redo stacks, the settings clipboard, the tool (`None` | `Crop` |
   `Straighten` | `WbPicker` | `HslPicker`), a source cache (3 `Arc<Source>`) and the `View`.
@@ -234,7 +244,8 @@ shader.
 
 ## Memory notes
 
-- **Source:** rgba16f at 8 B/px plus mips, about 256 MB per 24 MP photo. Three are cached.
+- **Source:** rgba16f at 8 B/px plus mips, about 256 MB per 24 MP photo, and the raw
+  samples kept on the GPU for Speckles (2 B/px, 48 MB). Three are cached.
 - **Load peak:** demosaic temporaries are about 32 B/px.
 - **Full-quality tiles:** about 8 intermediate rgba16f textures of a tile with margins.
 - **Not yet done:** evicting thumbnails. See status.md.

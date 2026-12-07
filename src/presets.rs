@@ -16,12 +16,14 @@ pub fn apply(p: Preset, src: Option<&Source>, cur: &Settings) -> Settings {
         }
         Preset::Auto => {
             clean(&mut s, src);
+            keep_sensor_fixes(&mut s, cur);
             if let Some(src) = src {
                 crate::auto::auto_tone(src, &mut s);
             }
         }
         Preset::KodakGold200 => {
             clean(&mut s, src);
+            keep_sensor_fixes(&mut s, cur);
             s.film = FilmProfile::KodakGold200;
             crate::film::apply_profile_effects(FilmProfile::None, FilmProfile::KodakGold200, &mut s.effects);
             // Masks keep only what stays free with the film look (exposure, white balance).
@@ -38,6 +40,13 @@ pub fn apply(p: Preset, src: Option<&Source>, cur: &Settings) -> Settings {
         }
     }
     s
+}
+
+/// Speckle and shadow cast removal are set by hand for a photo's sensor defects: Auto
+/// and the film look keep them, Reset turns them off.
+fn keep_sensor_fixes(s: &mut Settings, cur: &Settings) {
+    s.detail.speckles = cur.detail.speckles;
+    s.detail.shadow_cast = cur.detail.shadow_cast;
 }
 
 /// Auto white balance, lens and CA corrections, capture sharpening, auto noise reduction.
@@ -90,8 +99,12 @@ mod tests {
         assert_eq!(k.effects.grain_amount, 53.0);
         assert_eq!(k.effects.grain_color, 100.0);
         assert!(k.effects.grain_amount > 0.0 && k.effects.glow_amount > 0.0);
+        cur.detail.speckles = 30.0;
+        cur.detail.shadow_cast = 100.0;
         let a = apply(Preset::Auto, None, &cur);
         assert_eq!(a.film, FilmProfile::None);
+        assert_eq!((a.detail.speckles, a.detail.shadow_cast), (30.0, 100.0));
+        assert_eq!(apply(Preset::Reset, None, &cur).detail.speckles, 0.0);
         assert_eq!(a.effects.grain_amount, 0.0);
         assert_eq!(Settings::default().preset, Preset::Reset);
     }

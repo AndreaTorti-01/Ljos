@@ -39,6 +39,8 @@ fn resize_cursor(d: Vec2) -> CursorIcon {
 struct ContentKey {
     path: std::path::PathBuf,
     settings: Settings,
+    /// The speckle removal of the source image (it is demosaiced again when it changes).
+    speckles: u32,
     display: u64,
     overlay: (u32, u32),
 }
@@ -99,6 +101,11 @@ enum Drag {
     Mask { idx: usize, handle: u8, base: MaskShape, start: [f32; 2] },
     /// Rectangle of a picker (white balance, HSL), from the press point.
     Pick { start: Pos2 },
+    /// Perspective guide `idx`: one end (0, 1), or the whole guide (2) from `base`,
+    /// grabbed at `start` (oriented px).
+    Guide { idx: usize, end: u8, base: [f32; 4], start: [f32; 2] },
+    /// A new perspective guide from `start` (oriented px).
+    NewGuide { start: [f32; 2] },
 }
 
 /// GPU time the UI thread may wait for render tiles in one frame. Past it, the frame is
@@ -247,17 +254,20 @@ fn px_rect(u: Rect, zw: u32, zh: u32, pad: f32) -> [u32; 4] {
 }
 
 impl LjosApp {
-    /// Render settings for display: the crop tool shows the whole, unrotated frame.
+    /// Render settings for display: the crop tool shows the whole, unrotated frame
+    /// (perspective-corrected), the perspective tool the photo as shot.
     fn display_settings(&self) -> Settings {
         let mut rs = self.settings.clone();
         if self.tool.geometric() {
+            rs.geometry = Geometry { quarter_turns: rs.geometry.quarter_turns, guides: rs.geometry.guides.clone(), ..Geometry::default() };
+        } else if self.tool == Tool::Perspective {
             rs.geometry = Geometry { quarter_turns: rs.geometry.quarter_turns, ..Geometry::default() };
         }
         rs
     }
 
     fn overlay(&self) -> (u32, u32) {
-        if self.tool.geometric() {
+        if self.tool.whole() {
             return (0, 0);
         }
         if let Some(a) = self.alt_view {
@@ -388,7 +398,7 @@ impl LjosApp {
                 }
             }
         }
-        let key = ContentKey { path: path.to_path_buf(), settings: self.settings.clone(), display: self.display_id, overlay: (0, 0) };
+        let key = ContentKey { path: path.to_path_buf(), settings: self.settings.clone(), speckles: src.speckles.to_bits(), display: self.display_id, overlay: (0, 0) };
         if self.view.hist_key.as_ref() == Some(&key) {
             return;
         }
@@ -661,7 +671,7 @@ impl LjosApp {
         min = Pos2::new((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp);
         let img = Rect::from_min_size(min, size);
 
-        let key = ContentKey { path: path.clone(), settings: rs.clone(), display: self.display_id, overlay: self.overlay() };
+        let key = ContentKey { path: path.clone(), settings: rs.clone(), speckles: src.speckles.to_bits(), display: self.display_id, overlay: self.overlay() };
         self.schedule(frame, &src, &rs, key.clone(), img, canvas, ppp);
         self.update_histogram(&src, &path);
 
@@ -720,6 +730,7 @@ impl LjosApp {
 
         match self.tool {
             Tool::Crop | Tool::Straighten => {}
+            Tool::Perspective => self.guides_overlay(ui, &resp, &painter, &map, &src),
             Tool::WbPicker | Tool::HslPicker => {
                 if resp.hovered() {
                     ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
@@ -784,6 +795,163 @@ impl LjosApp {
         }
         if resp.drag_stopped() {
             self.view.drag = None;
+        }
+    }
+
+    /// Perspective tool: draws the guides on the uncorrected photo, edits them (drag to
+    /// draw, drag an end or the line to move it, double-click or Delete to remove), and
+    /// shows the part of the photo the correction and the crop keep.
+    fn guides_overlay(&mut self, ui: &mut egui::Ui, resp: &egui::Response, painter: &egui::Painter, map: &FrameMap, src: &Source) {
+        let (ow, oh) = src.oriented_size(self.settings.geometry.quarter_turns);
+        let (ow, oh) = (ow as f32, oh as f32);
+        let guides: Vec<[f32; 4]> = render::guides_oriented(src, &self.settings).iter().map(|g| g.map(|x| x as f32)).collect();
+        let clamp = |p: [f32; 2]| [p[0].clamp(0.0, ow), p[1].clamp(0.0, oh)];
+
+        // What the correction keeps: the crop, through the perspective, dimmed outside.
+        if let Some(h) = render::perspective(src, &self.settings) {
+            let g = crate::geometry::effective(&self.settings.geometry, ow, oh);
+            let to_s = |p: [f32; 2]| {
+                let q = crate::perspective::map(&h, [p[0] as f64, p[1] as f64]);
+                map.to_screen([q[0] as f32, q[1] as f32])
+            };
+            let quad = crate::geometry::corners(&g, ow, oh).map(to_s);
+            let r = map.img;
+            let outer = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+            let mut mesh = egui::Mesh::default();
+            let dim = Color32::from_black_alpha(130);
+            for i in 0..4 {
+                let j = (i + 1) % 4;
+                let k = mesh.vertices.len() as u32;
+                for p in [outer[i], outer[j], quad[j], quad[i]] {
+                    mesh.colored_vertex(p, dim);
+                }
+                mesh.add_triangle(k, k + 1, k + 2);
+                mesh.add_triangle(k, k + 2, k + 3);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+            // A grid of the corrected frame: its lines are what comes out straight.
+            let grid = Stroke::new(1.0, Color32::from_white_alpha(60));
+            let c = crate::geometry::corners(&g, ow, oh);
+            for k in 1..4 {
+                let t = k as f32 / 4.0;
+                let lerp = |a: [f32; 2], b: [f32; 2]| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                painter.line_segment([to_s(lerp(c[0], c[1])), to_s(lerp(c[3], c[2]))], grid);
+                painter.line_segment([to_s(lerp(c[0], c[3])), to_s(lerp(c[1], c[2]))], grid);
+            }
+            painter.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(1.0, Color32::from_white_alpha(200))));
+        }
+
+        // Hit test: an end within 9 px, else the line within 6 px.
+        let hit = |pos: Pos2| -> Option<(usize, u8)> {
+            let mut best: Option<(usize, u8, f32)> = None;
+            for (i, g) in guides.iter().enumerate() {
+                let (a, b) = (map.to_screen([g[0], g[1]]), map.to_screen([g[2], g[3]]));
+                for (e, p) in [(0u8, a), (1u8, b)] {
+                    let d = p.distance(pos);
+                    if d < 9.0 && best.is_none_or(|x| x.2 > d) {
+                        best = Some((i, e, d));
+                    }
+                }
+                if best.is_none() {
+                    let ab = b - a;
+                    let t = ((pos - a).dot(ab) / ab.length_sq().max(1e-6)).clamp(0.0, 1.0);
+                    let d = (a + ab * t).distance(pos);
+                    if d < 6.0 {
+                        best = Some((i, 2, d + 9.0));
+                    }
+                }
+            }
+            best.map(|(i, e, _)| (i, e))
+        };
+        let pointer = resp.interact_pointer_pos().or(resp.hover_pos());
+        let origin = ui.input(|i| i.pointer.press_origin());
+        if resp.drag_started()
+            && let Some(o) = origin
+        {
+            let start = clamp(map.to_ori(o));
+            self.view.drag = match hit(o) {
+                Some((idx, end)) => Some(Drag::Guide { idx, end, base: guides[idx], start }),
+                None if guides.len() < 4 => Some(Drag::NewGuide { start }),
+                None => None,
+            };
+        }
+        let mut new_line = None;
+        if let Some(pos) = pointer
+            && resp.dragged()
+        {
+            let q = clamp(map.to_ori(pos));
+            match self.view.drag.clone() {
+                Some(Drag::Guide { idx, end, base, start }) if idx < guides.len() => {
+                    let mut g = base;
+                    match end {
+                        0 => (g[0], g[1]) = (q[0], q[1]),
+                        1 => (g[2], g[3]) = (q[0], q[1]),
+                        _ => {
+                            // Move the whole line, keeping both ends on the photo.
+                            let (mut dx, mut dy) = (q[0] - start[0], q[1] - start[1]);
+                            dx = dx.clamp(-g[0].min(g[2]), ow - g[0].max(g[2]));
+                            dy = dy.clamp(-g[1].min(g[3]), oh - g[1].max(g[3]));
+                            g = [g[0] + dx, g[1] + dy, g[2] + dx, g[3] + dy];
+                        }
+                    }
+                    self.settings.geometry.guides[idx] = render::guide_from_oriented(src, &self.settings, g);
+                }
+                Some(Drag::NewGuide { start }) => new_line = Some([start[0], start[1], q[0], q[1]]),
+                _ => {}
+            }
+        }
+        if resp.drag_stopped()
+            && let (Some(Drag::NewGuide { start }), Some(pos)) = (self.view.drag.clone(), pointer)
+        {
+            let q = clamp(map.to_ori(pos));
+            if map.to_screen(start).distance(map.to_screen(q)) > 12.0 {
+                let g = render::guide_from_oriented(src, &self.settings, [start[0], start[1], q[0], q[1]]);
+                self.settings.geometry.guides.push(g);
+            }
+        }
+        // Remove: double-click a guide, or Delete / Backspace over it.
+        let hovered = pointer.and_then(hit);
+        let del = ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace));
+        if let Some((i, _)) = hovered
+            && (resp.double_clicked() || (del && resp.hovered()))
+            && i < self.settings.geometry.guides.len()
+        {
+            self.settings.geometry.guides.remove(i);
+            self.view.drag = None;
+        }
+        if resp.hovered() || resp.dragged() {
+            let icon = match (&self.view.drag, hovered) {
+                (Some(Drag::Guide { end: 2, .. }), _) if resp.dragged() => CursorIcon::Grabbing,
+                (Some(Drag::Guide { .. }), _) if resp.dragged() => CursorIcon::Crosshair,
+                (_, Some((_, 2))) => CursorIcon::Grab,
+                (_, Some(_)) => CursorIcon::Move,
+                _ => CursorIcon::Crosshair,
+            };
+            ui.ctx().set_cursor_icon(icon);
+        }
+
+        // Guides: a kind with fewer than two is not used yet, so it is drawn faint.
+        let guides: Vec<[f32; 4]> = render::guides_oriented(src, &self.settings).iter().map(|g| g.map(|x| x as f32)).collect();
+        let vert = |g: &[f32; 4]| crate::perspective::is_vertical(g.map(|x| x as f64));
+        let nv = guides.iter().filter(|g| vert(g)).count();
+        let nh = guides.len() - nv;
+        let draw = |g: [f32; 4], used: bool, active: bool| {
+            let (a, b) = (map.to_screen([g[0], g[1]]), map.to_screen([g[2], g[3]]));
+            let col = if used { Color32::from_rgb(255, 214, 102) } else { Color32::from_rgba_unmultiplied(255, 214, 102, 140) };
+            painter.line_segment([a, b], Stroke::new(3.0, Color32::from_black_alpha(140)));
+            painter.line_segment([a, b], Stroke::new(1.5, col));
+            widgets::handle(painter, a, active);
+            widgets::handle(painter, b, active);
+        };
+        for (i, g) in guides.iter().enumerate() {
+            let used = if vert(g) { nv >= 2 } else { nh >= 2 };
+            draw(*g, used, hovered.is_some_and(|h| h.0 == i));
+        }
+        if let Some(g) = new_line {
+            draw(g, true, true);
+        }
+        for (i, g) in guides.iter().enumerate() {
+            widgets::mark(ui, &format!("guide:{i}"), Rect::from_two_pos(map.to_screen([g[0], g[1]]), map.to_screen([g[2], g[3]])));
         }
     }
 

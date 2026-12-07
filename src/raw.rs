@@ -69,6 +69,73 @@ impl RawData {
     pub fn megapixels(&self) -> f32 {
         (self.width as f32 * self.height as f32) / 1.0e6
     }
+
+    /// Read noise per color (R, G, B), as a fraction of the black-to-white range; 0
+    /// where the photo has no dark area to measure it.
+    ///
+    /// Measured on 32 px blocks whose signal is near black: between 20 % and 60 % of
+    /// their samples are at or below the black level. There the noise is Gaussian around
+    /// a small mean μ, possibly clipped at black (Nikon clips in the camera; Ljós clips
+    /// when it subtracts the black level), and the upper quantiles are untouched by the
+    /// clip: q90 − q75 = σ·(1.2816 − 0.6745). The median over the blocks is kept.
+    pub fn dark_noise(&self) -> [f32; 3] {
+        let (w, h) = (self.width as usize, self.height as usize);
+        const B: usize = 32;
+        let (nbx, nby) = (w / B, h / B);
+        if nbx == 0 || nby == 0 {
+            return [0.0; 3];
+        }
+        // At most about 20 000 blocks.
+        let stride = ((nbx * nby) as f64 / 20000.0).sqrt().ceil().max(1.0) as usize;
+        let mut est: [Vec<f32>; 3] = Default::default();
+        let mut s: [Vec<f32>; 3] = Default::default();
+        for by in (0..nby).step_by(stride) {
+            for bx in (0..nbx).step_by(stride) {
+                for v in &mut s {
+                    v.clear();
+                }
+                for y in by * B..(by + 1) * B {
+                    for x in bx * B..(bx + 1) * B {
+                        match self.layout {
+                            RawLayout::Bayer(pat) => {
+                                let pos = (y & 1) * 2 + (x & 1);
+                                let n = (self.data[y * w + x] as f32 - self.black[pos]) / (self.white[pos] - self.black[pos]).max(1.0);
+                                s[pat[pos] as usize].push(n);
+                            }
+                            RawLayout::Rgb => {
+                                for c in 0..3 {
+                                    let n = (self.data[(y * w + x) * 3 + c] as f32 - self.black[c]) / (self.white[c] - self.black[c]).max(1.0);
+                                    s[c].push(n);
+                                }
+                            }
+                        }
+                    }
+                }
+                for c in 0..3 {
+                    let v = &mut s[c];
+                    if v.len() < 64 {
+                        continue;
+                    }
+                    v.sort_by(|a, b| a.total_cmp(b));
+                    let z = v.partition_point(|&n| n <= 0.0) as f32 / v.len() as f32;
+                    if (0.2..=0.6).contains(&z) {
+                        let q = |p: f32| v[((v.len() - 1) as f32 * p).round() as usize];
+                        est[c].push((q(0.90) - q(0.75)) / 0.6071);
+                    }
+                }
+            }
+        }
+        let mut out = [0.0; 3];
+        for c in 0..3 {
+            let e = &mut est[c];
+            if e.len() >= 8 {
+                e.sort_by(|a, b| a.total_cmp(b));
+                out[c] = e[e.len() / 2];
+            }
+        }
+        log::debug!("black {:?}, read noise {:?} ({} {} {} blocks)", self.black, out, est[0].len(), est[1].len(), est[2].len());
+        out
+    }
 }
 
 fn illuminant_temperature(i: Illuminant) -> Option<f32> {

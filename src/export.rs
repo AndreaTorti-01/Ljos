@@ -126,6 +126,13 @@ pub fn render_image(
     long_edge: u32,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> Result<Image16> {
+    let dev;
+    let src = if src.speckles != s.detail.speckles {
+        dev = src.with_speckles(gpu, s.detail.speckles);
+        &dev
+    } else {
+        src
+    };
     let errors0 = gpu.errors.load(std::sync::atomic::Ordering::SeqCst);
     let (fw, fh) = crate::render::output_size(src, s, 1.0);
     let long = fw.max(fh);
@@ -593,6 +600,13 @@ pub fn estimate_size(
     film: Option<Arc<crate::film::FilmLut>>,
     lens: Option<&LensCorrection>,
 ) -> Result<u64> {
+    let dev;
+    let src = if src.speckles != s.detail.speckles {
+        dev = src.with_speckles(gpu, s.detail.speckles);
+        &dev
+    } else {
+        src
+    };
     let (w, h, scale) = export_size(src, s, o.long_edge);
     let opts = RenderOpts { scale, quality: Quality::Full, target: Target::Export, output: output.clone(), overlay: (0, 0), film };
     // Patch side: a multiple of 16 so JPEG blocks never straddle two patches.

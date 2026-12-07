@@ -285,7 +285,56 @@ Requested by the owner (requirements.md, fifth session):
   do, and old `Rejected/` folders are not read); a name taken in the destination gets
   `-1`; the filter resets to All when a library opens.
 
+## Done (session 11, 2026-12)
+
+- **Perspective** (P, or the button after Straighten): draw guides on the photo as
+  shot; two or more that should be vertical, horizontal, or both, correct it
+  (`src/perspective.rs`). The correction turns a virtual camera (K·R·K⁻¹, focal length
+  from EXIF and lensfun's crop factor), so proportions stay right; with both kinds, a
+  small shear makes the horizontals exact too. The largest rectangle of the photo's
+  shape inside the result becomes the frame (no empty corners), and the crop works
+  inside it. A guide is vertical or horizontal by its angle; a kind with one guide is
+  drawn faint and unused. Ends and lines drag; a double-click or Delete removes one;
+  the reset button removes them all while the tool is open, and keeps them otherwise.
+  The tool dims what the correction and the crop leave out and draws the frame's grid.
+  Guides are stored in sensor coordinates (`Geometry::guides`), so quarter turns leave
+  them alone.
+- **Speckles** (detail section, 0–100, default 0): a pass on the raw mosaic before RCD.
+  ROAD (Garnett et al. 2005) over the 8 same-color neighbors at distance 2, against the
+  neighbors' spread or the read noise, whichever is larger; a pixel above or below 7 of
+  its 8 neighbors moves to their median. The slider sets the threshold from outliers of
+  12 σ down to 2.5 σ. A change demosaics the photo again (`Source::with_speckles`, a
+  background thread in the app; the raw samples stay on the GPU, 2 B/px). On
+  DSC_1018.NEF (D3200, night, full resolution, no NR): pixels more than 80 levels above
+  their 5 × 5 median went from 6122 to 1990 at 50 and 176 at 100, the mean unchanged.
+- **Shadow cast** (detail section, 0–100, default 0): removes the bias of noise clipped
+  at black (docs/color-and-tone.md, "Shadow cast"). The D3200 writes black level 0, so
+  the camera clips its noise at zero and the shadows' mean rises; the white balance
+  gains raise red and blue more than green, hence magenta. On DSC_1018.NEF at 100, the
+  darkest 60 % of the frame went from R−G +8.5, B−G +5.0 to −0.75, −0.75 (of 255).
+  Cameras with a positive black level get the same correction, since Ljós clips at
+  black before demosaicing.
+- Presets: Reset turns Speckles and Shadow cast off; Auto and Gold 200 keep them.
+- **Testing:** unit tests (perspective math, presets), CLI renders of DSC_1018.NEF, and
+  a headless smoke run (tool shortcut, a guide drawn and saved, both sliders, rows
+  inside the panel at zoom 1 and at 1.25 with scale 1.5, from the widget map). No
+  screenshots were looked at.
+
 ## Known issues / next technical work
+
+- **Speckles on lavapipe:** demosaicing a 24 MP photo again takes seconds there, and
+  the UI can lose keystrokes meanwhile (one typed value was lost in the headless run).
+  On a GPU it is a fraction of a second. Linear DNGs (three samples per pixel) are not
+  filtered.
+- **Perspective without EXIF focal length** (or a camera missing from lensfun): the
+  focal length comes from two finite vanishing points when both kinds of guide are
+  drawn, else it is taken as the image diagonal. Proportions may then be off; the
+  guides still come out straight.
+- **Perspective and lens corrections:** the guides are drawn on the lens-corrected
+  photo; turning lens corrections on or off afterwards moves them slightly.
+- **Perspective is not written to `crs:`** (Lightroom's Upright guides use another
+  model), so Lightroom doesn't see it.
+
 
 - **Maker notes** don't pass to exports: rawler doesn't read them as a block. TIFF
   exports get only Make, Model and DateTime.
@@ -347,6 +396,17 @@ Requested by the owner (requirements.md, fifth session):
 - The resolution tag is 300 ppi. Keep it, or 240 like Lightroom?
 
 ## Decisions log
+
+- **Session 11 choices** (revisit if wrong):
+  - Perspective fills the frame with the largest rectangle of the photo's shape, as
+    Camera Raw's Constrain Crop does; there are no Scale, Aspect or Offset sliders.
+  - The crop is kept in the corrected frame when guides change.
+  - Read noise is measured at load from blocks near black (quantiles above the clip),
+    per color. Shadow cast at 100 is the full model correction, not a tuned value.
+  - Speckles and Shadow cast are kept by Auto and Gold 200 (they describe the photo's
+    sensor, like the lens choice) and turned off by Reset.
+  - Speckles at 100 stops at outliers of 2.5 σ; lower would start smoothing ordinary
+    noise.
 
 - **GPLv3.** Required by using spektrafilm for Gold 200 (owner's choice: "Datasheet
   simulation").

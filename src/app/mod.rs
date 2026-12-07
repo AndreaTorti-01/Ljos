@@ -93,6 +93,8 @@ pub enum Tool {
     None,
     Crop,
     Straighten,
+    /// Perspective guides, drawn on the uncorrected photo.
+    Perspective,
     WbPicker,
     HslPicker,
 }
@@ -101,6 +103,10 @@ impl Tool {
     /// The crop and straighten tools show the whole, uncropped photo.
     pub fn geometric(self) -> bool {
         matches!(self, Tool::Crop | Tool::Straighten)
+    }
+    /// Tools that show the whole photo, without the crop.
+    pub fn whole(self) -> bool {
+        self.geometric() || self == Tool::Perspective
     }
 }
 
@@ -198,6 +204,11 @@ pub struct LjosApp {
     loading: HashSet<PathBuf>,
     load_tx: mpsc::Sender<PathBuf>,
     load_rx: mpsc::Receiver<Loaded>,
+    /// Demosaicing again with another speckle removal: requests, results, and the
+    /// photo in progress.
+    dev_tx: mpsc::Sender<(PathBuf, Arc<Source>, f32)>,
+    dev_rx: mpsc::Receiver<Loaded>,
+    developing: Option<PathBuf>,
     load_errors: HashMap<PathBuf, String>,
 
     pub settings: Settings,
@@ -276,6 +287,26 @@ impl LjosApp {
                 })?;
         }
 
+        // Demosaics a loaded photo again when its speckle removal changes.
+        let (dev_tx, dev_jobs) = mpsc::channel::<(PathBuf, Arc<Source>, f32)>();
+        let (dev_done, dev_rx) = mpsc::channel();
+        {
+            let gpu = gpu.clone();
+            let ctx = ctx.clone();
+            std::thread::Builder::new()
+                .name("developer".into())
+                .spawn(move || {
+                    for (path, src, speckles) in dev_jobs {
+                        let result = crate::catch(|| Ok(src.with_speckles(&gpu, speckles))).map_err(|e| format!("{e:#}"));
+                        drop(src);
+                        if dev_done.send(Loaded { path, result }).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                })?;
+        }
+
         let prefs = Prefs::load();
         ctx.set_zoom_factor(prefs.ui_zoom.clamp(0.75, 2.0));
         let mut status = String::new();
@@ -327,6 +358,9 @@ impl LjosApp {
             loading: HashSet::new(),
             load_tx,
             load_rx,
+            dev_tx,
+            dev_rx,
+            developing: None,
             load_errors: Default::default(),
             settings: Settings::default(),
             saved: Settings::default(),
@@ -746,7 +780,36 @@ impl LjosApp {
         }
     }
 
+    /// Demosaics the current photo again when its speckle removal changed (one at a
+    /// time; the preview keeps the old image until the new one is in).
+    fn ensure_developed(&mut self) {
+        if self.developing.is_some() {
+            return;
+        }
+        let (Some(p), Some(src)) = (self.current_path(), self.source()) else { return };
+        let want = self.settings.detail.speckles;
+        if src.speckles != want {
+            self.developing = Some(p.clone());
+            let _ = self.dev_tx.send((p, src, want));
+        }
+    }
+
     fn receive_loads(&mut self) {
+        while let Ok(l) = self.dev_rx.try_recv() {
+            self.developing = None;
+            let path = self.translate(&l.path);
+            match l.result {
+                Ok(src) => {
+                    if let Some(e) = self.cache.iter_mut().find(|(p, _)| *p == path) {
+                        e.1 = Arc::new(src);
+                    }
+                }
+                Err(e) => {
+                    log::error!("{}: {e}", path.display());
+                    self.set_status(format!("Speckle removal failed: {e}"));
+                }
+            }
+        }
         while let Ok(l) = self.load_rx.try_recv() {
             let path = self.translate(&l.path);
             let moved = path != l.path;
@@ -1103,7 +1166,10 @@ impl LjosApp {
                 i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter),
             )
         });
-        let (v, j) = ctx.input(|i| (plain(i, Key::V), plain(i, Key::J)));
+        let (v, j, pk) = ctx.input(|i| (plain(i, Key::V), plain(i, Key::J), plain(i, Key::P)));
+        if self.current.is_some() && pk {
+            self.set_tool(if self.tool == Tool::Perspective { Tool::None } else { Tool::Perspective });
+        }
         if let Some(i) = self.current {
             let shown = self.shown();
             let k = shown.iter().position(|&j| j == i);
@@ -1138,7 +1204,7 @@ impl LjosApp {
     }
 
     pub fn set_tool(&mut self, t: Tool) {
-        if t.geometric() && !self.tool.geometric() {
+        if (t.whole() || self.tool.whole()) && t != self.tool {
             self.view.reset();
         }
         if t != self.tool {
@@ -1152,7 +1218,7 @@ impl LjosApp {
         self.selected_mask = i;
         if i.is_some() {
             self.export.close();
-            if self.tool.geometric() {
+            if self.tool.whole() {
                 self.tool = Tool::None;
             }
         }
@@ -1463,6 +1529,7 @@ impl eframe::App for LjosApp {
         let ctx = ui.ctx().clone();
         self.receive_scans();
         self.receive_loads();
+        self.ensure_developed();
         self.receive_batch();
         self.ensure_loaded();
         // A drag (slider, crop, pan) keeps the pointer inside the window.

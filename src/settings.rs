@@ -110,6 +110,12 @@ pub struct Detail {
     pub nr_luma_detail: f32,  // 0..100
     pub nr_chroma: f32,       // 0..100
     pub nr_chroma_detail: f32,
+    /// Removal of isolated bright or dark pixels (hot, stuck, impulse noise), on the raw
+    /// mosaic before demosaicing. 0..100, 0 = off.
+    pub speckles: f32,
+    /// Removal of the cast that zero-clipped sensor noise leaves in the shadows (the
+    /// magenta shadows of night shots). 0..100, 100 = the full statistical correction.
+    pub shadow_cast: f32,
 }
 
 /// Camera default ("Reset"): no sharpening, no noise reduction.
@@ -124,6 +130,8 @@ impl Default for Detail {
             nr_luma_detail: 50.0,
             nr_chroma: 0.0,
             nr_chroma_detail: 50.0,
+            speckles: 0.0,
+            shadow_cast: 0.0,
         }
     }
 }
@@ -275,6 +283,11 @@ pub struct Geometry {
     /// relative to the sensor (`xmp::read` converts them).
     #[serde(default)]
     pub exif_orientation: bool,
+    /// Perspective guides drawn by the user: segments (x0, y0, x1, y1) that should be
+    /// vertical or horizontal, in sensor coordinates normalized to the sensor's width and
+    /// height (so quarter turns leave them alone). The crop lives in the corrected frame.
+    #[serde(default)]
+    pub guides: Vec<[f32; 4]>,
 }
 
 impl Default for Geometry {
@@ -288,6 +301,7 @@ impl Default for Geometry {
             crop_h: 1.0,
             aspect: 0.0,
             exif_orientation: true,
+            guides: Vec::new(),
         }
     }
 }
