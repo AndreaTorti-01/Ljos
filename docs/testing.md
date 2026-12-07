@@ -23,7 +23,10 @@ from Windows").
   locks, line-to-level angles
 - crop tool (`app/crop_tool.rs`): headless egui runs with synthetic pointer events (a
   jump between frames gives the same result as small steps, the view stays still while
-  dragging, knob, dial, line, dimming covers the outside once)
+  dragging, knob, dial, line, a drag outside the box changes nothing, dimming covers
+  the outside once)
+- geometry marks: crop, straighten and perspective are told apart (a straighten's own
+  shrink is not a crop, upright guides are not a perspective)
 - presets keep geometry and reset the look; EXIF orientations (mirrored ones too)
 - tile splitting covers the rectangle
 - perspective (`perspective.rs`): guides of a turned camera come out straight with the

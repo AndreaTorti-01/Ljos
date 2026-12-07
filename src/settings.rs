@@ -306,6 +306,45 @@ impl Default for Geometry {
     }
 }
 
+impl Geometry {
+    /// Straighten is used: the angle isn't level (to the 0.01° the tool shows).
+    pub fn straightened(&self) -> bool {
+        self.angle.abs() >= 0.005
+    }
+
+    /// Perspective is used: two or more guides of one kind (vertical or horizontal), one
+    /// of them slanted. Kinds are told apart in normalized sensor coordinates, so a guide
+    /// near 45° may be counted with the other kind; guides are near-upright in practice.
+    pub fn perspective_used(&self) -> bool {
+        let slanted = |g: &[f32; 4]| (g[2] - g[0]).abs() > 1e-6 && (g[3] - g[1]).abs() > 1e-6;
+        [true, false].into_iter().any(|vertical| {
+            let kind: Vec<_> = self.guides.iter().filter(|g| crate::perspective::is_vertical(g.map(|x| x as f64)) == vertical).collect();
+            kind.len() >= 2 && kind.iter().any(|g| slanted(g))
+        })
+    }
+
+    /// Crop is used: the crop is smaller than, or off the center of, what the angle alone
+    /// leaves of the `ow` × `oh` (oriented) frame.
+    pub fn cropped(&self, ow: f32, oh: f32) -> bool {
+        let full = Geometry { angle: 0.0, crop_cx: 0.5, crop_cy: 0.5, crop_w: 1.0, crop_h: 1.0, ..self.clone() };
+        let base = crate::geometry::straighten(&full, self.angle, ow, oh);
+        let off = |a: f32, b: f32| (a - b).abs() > 1e-3;
+        off(self.crop_cx, base.crop_cx) || off(self.crop_cy, base.crop_cy) || off(self.crop_w, base.crop_w) || off(self.crop_h, base.crop_h)
+    }
+
+    /// Any of crop, straighten and perspective is used. Needs no size: with a level
+    /// angle the uncropped frame is the whole one.
+    pub fn reframed(&self) -> bool {
+        let off = |a: f32, b: f32| (a - b).abs() > 1e-3;
+        self.straightened()
+            || self.perspective_used()
+            || off(self.crop_cx, 0.5)
+            || off(self.crop_cy, 0.5)
+            || off(self.crop_w, 1.0)
+            || off(self.crop_h, 1.0)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum MaskShape {
     /// Ellipse. Coordinates normalized by the oriented image's long side.
@@ -409,6 +448,27 @@ pub const MAX_HSL_POINTS: usize = 16;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn geometry_tells_crop_straighten_and_perspective_apart() {
+        let (w, h) = (6000.0, 4000.0);
+        let plain = Geometry::default();
+        assert!(!plain.reframed() && !plain.cropped(w, h) && !plain.straightened() && !plain.perspective_used());
+        // Straighten alone shrinks the crop, which is not a crop of its own.
+        let st = crate::geometry::straighten(&plain, 4.0, w, h);
+        assert!(st.straightened() && !st.cropped(w, h) && st.reframed());
+        let cr = Geometry { crop_w: 0.6, ..Geometry::default() };
+        assert!(cr.cropped(w, h) && !cr.straightened() && cr.reframed());
+        // Upright guides change nothing; one slanted vertical among two does.
+        let mut p = Geometry { guides: vec![[0.2, 0.3, 0.2, 0.7], [0.8, 0.3, 0.8, 0.7], [0.3, 0.2, 0.7, 0.2]], ..Geometry::default() };
+        assert!(!p.perspective_used() && !p.reframed());
+        p.guides[0] = [0.2, 0.3, 0.22, 0.7];
+        assert!(p.perspective_used() && p.reframed() && !p.cropped(w, h));
+        // A slanted horizontal alone is not used.
+        p.guides[0] = [0.2, 0.3, 0.2, 0.7];
+        p.guides[2] = [0.3, 0.2, 0.7, 0.25];
+        assert!(!p.perspective_used());
+    }
 
     #[test]
     fn light_sources_have_their_cie_temperatures() {

@@ -680,6 +680,19 @@ pub fn icon_toggle(ui: &mut egui::Ui, on: bool, icon: &str, tip: &str) -> egui::
     r
 }
 
+/// A tool toggle that also says whether the tool's edit is used on the photo: a short
+/// faint accent line under the icon.
+pub fn tool_toggle(ui: &mut egui::Ui, on: bool, used: bool, icon: &str, tip: &str) -> egui::Response {
+    let r = icon_toggle(ui, on, icon, tip);
+    if used {
+        let y = r.rect.bottom() - 2.5;
+        let half = r.rect.width() * 0.22;
+        let col = super::theme::ACCENT.gamma_multiply(0.7);
+        ui.painter().line_segment([egui::pos2(r.rect.center().x - half, y), egui::pos2(r.rect.center().x + half, y)], Stroke::new(2.0, col));
+    }
+    r
+}
+
 /// A photo-state toggle: the icon in its color, or filled with it when on.
 pub fn mark_toggle(ui: &mut egui::Ui, on: bool, icon: &str, color: Color32, tip: &str) -> egui::Response {
     let text = egui::RichText::new(icon).size(16.0).strong().color(if on { Color32::from_gray(18) } else { color });

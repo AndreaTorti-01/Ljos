@@ -108,6 +108,15 @@ enum Drag {
     NewGuide { start: [f32; 2] },
 }
 
+/// The perspective tool's example lines on a photo without guides (normalized sensor
+/// coordinates, like `Geometry::guides`): two verticals and two horizontals around the
+/// middle, upright so that they change nothing until moved. Symmetric, so any
+/// orientation shows the same layout.
+pub const STARTER_GUIDES: [[f32; 4]; 4] = [[0.27, 0.32, 0.27, 0.68], [0.73, 0.32, 0.73, 0.68], [0.32, 0.27, 0.68, 0.27], [0.32, 0.73, 0.68, 0.73]];
+/// Guide colors: vertical, horizontal.
+const GUIDE_V: Color32 = Color32::from_rgb(110, 185, 255);
+const GUIDE_H: Color32 = Color32::from_rgb(255, 170, 70);
+
 /// GPU time the UI thread may wait for render tiles in one frame. Past it, the frame is
 /// drawn and the work goes on in the next ones, so the controls never wait for a render.
 const FRAME_BUDGET: Duration = Duration::from_millis(8);
@@ -255,7 +264,7 @@ fn px_rect(u: Rect, zw: u32, zh: u32, pad: f32) -> [u32; 4] {
 
 impl LjosApp {
     /// Render settings for display: the crop tool shows the whole, unrotated frame
-    /// (perspective-corrected), the perspective tool the photo as shot.
+    /// (perspective-corrected), the perspective tool the photo as shot, uncropped.
     fn display_settings(&self) -> Settings {
         let mut rs = self.settings.clone();
         if self.tool.geometric() {
@@ -798,48 +807,27 @@ impl LjosApp {
         }
     }
 
-    /// Perspective tool: draws the guides on the uncorrected photo, edits them (drag to
-    /// draw, drag an end or the line to move it, double-click or Delete to remove), and
-    /// shows the part of the photo the correction and the crop keep.
+    /// Perspective tool: draws the guides on the uncorrected photo and edits them (drag
+    /// to draw, drag an end or the line to move it, double-click or Delete to remove).
+    /// A photo without guides starts with four example lines (`guide_hints`), which become
+    /// guides when dragged; the correction and its crop show once the tool is closed.
     fn guides_overlay(&mut self, ui: &mut egui::Ui, resp: &egui::Response, painter: &egui::Painter, map: &FrameMap, src: &Source) {
         let (ow, oh) = src.oriented_size(self.settings.geometry.quarter_turns);
         let (ow, oh) = (ow as f32, oh as f32);
-        let guides: Vec<[f32; 4]> = render::guides_oriented(src, &self.settings).iter().map(|g| g.map(|x| x as f32)).collect();
-        let clamp = |p: [f32; 2]| [p[0].clamp(0.0, ow), p[1].clamp(0.0, oh)];
-
-        // What the correction keeps: the crop, through the perspective, dimmed outside.
-        if let Some(h) = render::perspective(src, &self.settings) {
-            let g = crate::geometry::effective(&self.settings.geometry, ow, oh);
-            let to_s = |p: [f32; 2]| {
-                let q = crate::perspective::map(&h, [p[0] as f64, p[1] as f64]);
-                map.to_screen([q[0] as f32, q[1] as f32])
-            };
-            let quad = crate::geometry::corners(&g, ow, oh).map(to_s);
-            let r = map.img;
-            let outer = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
-            let mut mesh = egui::Mesh::default();
-            let dim = Color32::from_black_alpha(130);
-            for i in 0..4 {
-                let j = (i + 1) % 4;
-                let k = mesh.vertices.len() as u32;
-                for p in [outer[i], outer[j], quad[j], quad[i]] {
-                    mesh.colored_vertex(p, dim);
-                }
-                mesh.add_triangle(k, k + 1, k + 2);
-                mesh.add_triangle(k, k + 2, k + 3);
-            }
-            painter.add(egui::Shape::mesh(mesh));
-            // A grid of the corrected frame: its lines are what comes out straight.
-            let grid = Stroke::new(1.0, Color32::from_white_alpha(60));
-            let c = crate::geometry::corners(&g, ow, oh);
-            for k in 1..4 {
-                let t = k as f32 / 4.0;
-                let lerp = |a: [f32; 2], b: [f32; 2]| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-                painter.line_segment([to_s(lerp(c[0], c[1])), to_s(lerp(c[3], c[2]))], grid);
-                painter.line_segment([to_s(lerp(c[0], c[3])), to_s(lerp(c[1], c[2]))], grid);
-            }
-            painter.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(1.0, Color32::from_white_alpha(200))));
+        let path = self.current_path();
+        if self.guide_hints_for != path {
+            self.guide_hints_for = path;
+            self.guide_hints = if self.settings.geometry.guides.is_empty() { STARTER_GUIDES.to_vec() } else { Vec::new() };
         }
+        // Guides, then the example lines, in oriented px.
+        let oriented = |app: &Self| -> (Vec<[f32; 4]>, usize) {
+            let mut s = app.settings.clone();
+            let n = s.geometry.guides.len();
+            s.geometry.guides.extend_from_slice(&app.guide_hints);
+            (render::guides_oriented(src, &s).iter().map(|g| g.map(|x| x as f32)).collect(), n)
+        };
+        let (guides, nreal) = oriented(self);
+        let clamp = |p: [f32; 2]| [p[0].clamp(0.0, ow), p[1].clamp(0.0, oh)];
 
         // Hit test: an end within 9 px, else the line within 6 px.
         let hit = |pos: Pos2| -> Option<(usize, u8)> {
@@ -870,8 +858,18 @@ impl LjosApp {
         {
             let start = clamp(map.to_ori(o));
             self.view.drag = match hit(o) {
-                Some((idx, end)) => Some(Drag::Guide { idx, end, base: guides[idx], start }),
-                None if guides.len() < 4 => Some(Drag::NewGuide { start }),
+                Some((hi, end)) => {
+                    // Dragging an example line makes it a guide (the last one).
+                    let idx = if hi >= nreal {
+                        let h = self.guide_hints.remove(hi - nreal);
+                        self.settings.geometry.guides.push(h);
+                        self.settings.geometry.guides.len() - 1
+                    } else {
+                        hi
+                    };
+                    Some(Drag::Guide { idx, end, base: guides[hi], start })
+                }
+                None if nreal < 4 => Some(Drag::NewGuide { start }),
                 None => None,
             };
         }
@@ -881,7 +879,7 @@ impl LjosApp {
         {
             let q = clamp(map.to_ori(pos));
             match self.view.drag.clone() {
-                Some(Drag::Guide { idx, end, base, start }) if idx < guides.len() => {
+                Some(Drag::Guide { idx, end, base, start }) if idx < self.settings.geometry.guides.len() => {
                     let mut g = base;
                     match end {
                         0 => (g[0], g[1]) = (q[0], q[1]),
@@ -905,19 +903,29 @@ impl LjosApp {
         {
             let q = clamp(map.to_ori(pos));
             if map.to_screen(start).distance(map.to_screen(q)) > 12.0 {
-                let g = render::guide_from_oriented(src, &self.settings, [start[0], start[1], q[0], q[1]]);
-                self.settings.geometry.guides.push(g);
+                let g = [start[0], start[1], q[0], q[1]];
+                self.settings.geometry.guides.push(render::guide_from_oriented(src, &self.settings, g));
+                // A drawn line replaces an example line of its kind; never more than four.
+                let vertical = crate::perspective::is_vertical(g.map(|x| x as f64));
+                if let Some(i) = self.guide_hints.iter().position(|h| crate::perspective::is_vertical(h.map(|x| x as f64)) == vertical) {
+                    self.guide_hints.remove(i);
+                }
+                let room = 4usize.saturating_sub(self.settings.geometry.guides.len());
+                self.guide_hints.truncate(room);
             }
         }
-        // Remove: double-click a guide, or Delete / Backspace over it.
+        // Remove: double-click a line, or Delete / Backspace over it.
         let hovered = pointer.and_then(hit);
         let del = ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace));
         if let Some((i, _)) = hovered
             && (resp.double_clicked() || (del && resp.hovered()))
-            && i < self.settings.geometry.guides.len()
+            && self.view.drag.is_none()
         {
-            self.settings.geometry.guides.remove(i);
-            self.view.drag = None;
+            if i < nreal {
+                self.settings.geometry.guides.remove(i);
+            } else if i - nreal < self.guide_hints.len() {
+                self.guide_hints.remove(i - nreal);
+            }
         }
         if resp.hovered() || resp.dragged() {
             let icon = match (&self.view.drag, hovered) {
@@ -930,25 +938,33 @@ impl LjosApp {
             ui.ctx().set_cursor_icon(icon);
         }
 
-        // Guides: a kind with fewer than two is not used yet, so it is drawn faint.
-        let guides: Vec<[f32; 4]> = render::guides_oriented(src, &self.settings).iter().map(|g| g.map(|x| x as f32)).collect();
+        // Vertical guides blue, horizontal orange. A kind with fewer than two guides is
+        // not used yet, so it is drawn faint; example lines are dashed.
+        let (guides, nreal) = oriented(self);
         let vert = |g: &[f32; 4]| crate::perspective::is_vertical(g.map(|x| x as f64));
-        let nv = guides.iter().filter(|g| vert(g)).count();
-        let nh = guides.len() - nv;
-        let draw = |g: [f32; 4], used: bool, active: bool| {
+        let nv = guides[..nreal].iter().filter(|g| vert(g)).count();
+        let nh = nreal - nv;
+        let draw = |g: [f32; 4], used: bool, hint: bool, active: bool| {
             let (a, b) = (map.to_screen([g[0], g[1]]), map.to_screen([g[2], g[3]]));
-            let col = if used { Color32::from_rgb(255, 214, 102) } else { Color32::from_rgba_unmultiplied(255, 214, 102, 140) };
-            painter.line_segment([a, b], Stroke::new(3.0, Color32::from_black_alpha(140)));
-            painter.line_segment([a, b], Stroke::new(1.5, col));
+            let col = if vert(&g) { GUIDE_V } else { GUIDE_H };
+            let col = if used { col } else { col.gamma_multiply(0.6) };
+            let shadow = Stroke::new(3.0, Color32::from_black_alpha(140));
+            if hint {
+                painter.extend(egui::Shape::dashed_line(&[a, b], shadow, 7.0, 5.0));
+                painter.extend(egui::Shape::dashed_line(&[a, b], Stroke::new(1.5, col), 7.0, 5.0));
+            } else {
+                painter.line_segment([a, b], shadow);
+                painter.line_segment([a, b], Stroke::new(1.5, col));
+            }
             widgets::handle(painter, a, active);
             widgets::handle(painter, b, active);
         };
         for (i, g) in guides.iter().enumerate() {
-            let used = if vert(g) { nv >= 2 } else { nh >= 2 };
-            draw(*g, used, hovered.is_some_and(|h| h.0 == i));
+            let used = i < nreal && if vert(g) { nv >= 2 } else { nh >= 2 };
+            draw(*g, used, i >= nreal, hovered.is_some_and(|h| h.0 == i));
         }
         if let Some(g) = new_line {
-            draw(g, true, true);
+            draw(g, true, false, true);
         }
         for (i, g) in guides.iter().enumerate() {
             widgets::mark(ui, &format!("guide:{i}"), Rect::from_two_pos(map.to_screen([g[0], g[1]]), map.to_screen([g[2], g[3]])));

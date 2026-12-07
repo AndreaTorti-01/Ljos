@@ -234,3 +234,16 @@ The owner asked for these (several were first-session proposals):
 - **Shadow cast:** in the same section, a slider against the magenta tint the owner's
   D3200 leaves in the dark areas of night photos, which also helps other cameras with
   the same problem.
+
+## Added in the twelfth session
+
+- **Crop and straighten grid:** 50 % more lines while turning.
+- **Crop tool:** only the knob turns the photo; a drag outside the crop box does
+  nothing. The rotation cursor shows over the knob.
+- **Perspective tool:** opens with example lines already on the photo, to show how it
+  works; vertical and horizontal lines have different colors. No preview of the
+  corrected frame in the tool: the correction and its crop show when it closes.
+- **Filmstrip:** on the left by default, on the first start.
+- **Reframe marks:** a crop-and-turn badge on the thumbnails of photos with a crop,
+  straighten or perspective, and a faint mark on each of those tools in the top bar
+  when the open photo uses it.

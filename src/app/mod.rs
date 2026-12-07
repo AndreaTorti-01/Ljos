@@ -54,7 +54,7 @@ const FILMSTRIP_W: (f32, f32) = (100.0, 360.0);
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None }
+        Self { export: ExportOptions::default(), filmstrip_left: true, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None }
     }
 }
 
@@ -230,6 +230,10 @@ pub struct LjosApp {
     pub tool: Tool,
     /// The crop and straighten tool (its view and drag state).
     crop: crop_tool::CropTool,
+    /// The perspective tool's example lines (not yet guides), and the photo they were
+    /// set up for (`None`: set them up again).
+    pub guide_hints: Vec<[f32; 4]>,
+    pub guide_hints_for: Option<PathBuf>,
     /// Width of the centered tool group of the top bar (measured the frame before).
     tools_w: f32,
     /// Width of the controls panel: its widest row (see `widgets::fit_end`).
@@ -376,6 +380,8 @@ impl LjosApp {
             film: None,
             view: view::View::default(),
             tool: Tool::None,
+            guide_hints: Vec::new(),
+            guide_hints_for: None,
             tools_w: 0.0,
             panel_w: PANEL_W,
             left_w: 0.0,
@@ -842,6 +848,7 @@ impl LjosApp {
             let path = self.translate(&t.path);
             let moved = path != t.path;
             if let Some(p) = self.photos.iter_mut().find(|p| p.path == path) {
+                p.reframed = t.reframed;
                 match t.image {
                     Some(img) => p.thumb = Some(self.ctx.load_texture(format!("thumb:{}", p.path.display()), img, egui::TextureOptions::LINEAR)),
                     None if moved => self.thumbs.request([path]),
@@ -1209,6 +1216,7 @@ impl LjosApp {
         }
         if t != self.tool {
             self.crop.reset();
+            self.guide_hints_for = None;
         }
         self.tool = t;
     }
@@ -1530,6 +1538,12 @@ impl eframe::App for LjosApp {
         self.receive_scans();
         self.receive_loads();
         self.ensure_developed();
+        // The open photo's filmstrip badge follows its edits.
+        if let Some(i) = self.current
+            && let Some(p) = self.photos.get_mut(i)
+        {
+            p.reframed = self.settings.geometry.reframed();
+        }
         self.receive_batch();
         self.ensure_loaded();
         // A drag (slider, crop, pan) keeps the pointer inside the window.

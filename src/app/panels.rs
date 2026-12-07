@@ -534,22 +534,25 @@ pub fn geometry_bar(app: &mut LjosApp, ui: &mut egui::Ui) {
     let Some(src) = app.source() else { return };
     let (ow, oh) = src.oriented_size(app.settings.geometry.quarter_turns);
     let (ow, oh) = (ow as f32, oh as f32);
+    let g = &app.settings.geometry;
+    let used = (g.cropped(ow, oh), g.straightened(), g.perspective_used());
     let on = app.tool == Tool::Crop;
-    if widgets::icon_toggle(ui, on, ph::CROP, "Crop (C).\nDrag the knob above the frame, or outside it, to rotate.").clicked() {
+    if widgets::tool_toggle(ui, on, used.0, ph::CROP, "Crop (C).\nDrag the knob above the frame to rotate.").clicked() {
         app.set_tool(if on { Tool::None } else { Tool::Crop });
     }
     let on = app.tool == Tool::Straighten;
-    if widgets::icon_toggle(ui, on, ph::ANGLE, "Straighten (S).\nDraw a line along the horizon, or drag the dial below the photo.").clicked() {
+    if widgets::tool_toggle(ui, on, used.1, ph::ANGLE, "Straighten (S).\nDraw a line along the horizon, or drag the dial below the photo.").clicked() {
         app.set_tool(if on { Tool::None } else { Tool::Straighten });
     }
     let on = app.tool == Tool::Perspective;
-    if widgets::icon_toggle(
+    if widgets::tool_toggle(
         ui,
         on,
+        used.2,
         ph::PERSPECTIVE,
         "Perspective (P).
-Draw two lines along edges that should be vertical, two along edges that should be horizontal, or both.
-Drag an end or a line to move it; double-click it or press Delete to remove it.",
+Lay the blue lines along edges that should be vertical and the orange ones along edges that should be horizontal. Two of a kind are enough.
+Drag an end or a line to move it, or draw a new one. Double-click a line or press Delete to remove it.",
     )
     .clicked()
     {
@@ -591,6 +594,7 @@ Drag an end or a line to move it; double-click it or press Delete to remove it."
     if ui.add_enabled_ui(edited, |ui| widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, tip)).inner.clicked() {
         if guides {
             app.settings.geometry.guides.clear();
+            app.guide_hints_for = None;
         } else {
             app.settings.geometry = plain;
         }

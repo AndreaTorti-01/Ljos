@@ -85,6 +85,9 @@ pub fn strip(
                         let r = Rect::from_center_size(inner.center(), ts * s);
                         let tint = if p.mark == Mark::Rejected { Color32::from_gray(80) } else { Color32::WHITE };
                         painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+                        if p.reframed {
+                            reframe_badge(&painter, r);
+                        }
                     } else if p.thumb_failed {
                         painter.text(inner.center(), egui::Align2::CENTER_CENTER, ph::WARNING, egui::FontId::proportional(18.0), theme::TEXT_WEAK);
                     }
@@ -127,4 +130,25 @@ pub fn strip(
     let off = if vertical { r.state.clamped_offset().y } else { r.state.clamped_offset().x };
     ui.ctx().data_mut(|d| d.insert_temp(id, Anchor { pitch, cells: off / pitch }));
     out
+}
+
+/// Crop, straighten or perspective is used: a crop mark with a turn arrow, on a dark
+/// disc in the thumbnail's bottom-left corner. (The thumbnail is the camera's preview,
+/// so it doesn't show the new frame.)
+fn reframe_badge(painter: &egui::Painter, thumb: Rect) {
+    let r = (thumb.height() * 0.13).clamp(7.0, 11.0);
+    let c = thumb.left_bottom() + Vec2::new(r + 3.0, -r - 3.0);
+    painter.circle_filled(c, r, Color32::from_black_alpha(170));
+    let ink = Color32::from_gray(235);
+    painter.text(c + Vec2::new(-0.08 * r, 0.08 * r), egui::Align2::CENTER_CENTER, ph::CROP, egui::FontId::proportional(r * 1.2), ink);
+    // A short arc with an arrowhead at its end, around the top right.
+    let (a0, a1) = (-std::f32::consts::PI * 0.42, std::f32::consts::PI * 0.02);
+    let rad = r * 0.72;
+    let pts: Vec<Pos2> = (0..=8).map(|i| a0 + (a1 - a0) * i as f32 / 8.0).map(|a| c + Vec2::new(a.cos(), a.sin()) * rad).collect();
+    let end = pts[8];
+    painter.add(egui::Shape::line(pts, Stroke::new(1.2, ink)));
+    let dir = Vec2::new(-a1.sin(), a1.cos());
+    let n = Vec2::new(-dir.y, dir.x);
+    let s = r * 0.22;
+    painter.add(egui::Shape::convex_polygon(vec![end + dir * s * 1.4, end + n * s, end - n * s], ink, Stroke::NONE));
 }

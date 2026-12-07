@@ -270,8 +270,8 @@ Requested by the owner (requirements.md, fifth session):
 - **Drags** (sliders, crop, pan) confine the pointer to the window
   (`CursorGrab::Confined`).
 - **Crop and straighten:** a drawn rotation cursor (no system has one); the fine grid
-  has 16 cells along the long side whatever the size; the straighten ruler is at the
-  top.
+  has a fixed number of cells along the long side whatever the size; the straighten
+  ruler is at the top.
 - **Histogram clipping indicators:** triangles in its top corners, lit in the colors of
   the channels at 0 or 255; a click (or J for both) shows clipped shadows blue and
   highlights red on the photo (overlay 7 in `pipeline.wgsl`).
@@ -296,7 +296,6 @@ Requested by the owner (requirements.md, fifth session):
   inside it. A guide is vertical or horizontal by its angle; a kind with one guide is
   drawn faint and unused. Ends and lines drag; a double-click or Delete removes one;
   the reset button removes them all while the tool is open, and keeps them otherwise.
-  The tool dims what the correction and the crop leave out and draws the frame's grid.
   Guides are stored in sensor coordinates (`Geometry::guides`), so quarter turns leave
   them alone.
 - **Speckles** (detail section, 0–100, default 0): a pass on the raw mosaic before RCD.
@@ -319,6 +318,32 @@ Requested by the owner (requirements.md, fifth session):
   a headless smoke run (tool shortcut, a guide drawn and saved, both sliders, rows
   inside the panel at zoom 1 and at 1.25 with scale 1.5, from the widget map). No
   screenshots were looked at.
+
+## Done (session 12, 2026-12)
+
+- **Crop and straighten:** the fine grid while turning has 24 cells along the long side
+  (was 16). In the crop tool only the knob turns the photo, with the rotation cursor
+  over it; a press outside the box does nothing.
+- **Perspective:** a photo without guides opens the tool with four dashed example lines
+  (two vertical, two horizontal, upright, so they change nothing). They live in the app
+  (`guide_hints`), not in the settings: dragging one makes it a guide, drawing a new
+  line replaces an example of its kind, and Delete or a double-click removes one. The
+  reset button brings them back. Vertical guides are blue, horizontal ones orange. The
+  tool no longer dims the cut parts or draws the corrected frame; the correction and
+  its crop show when it closes.
+- **Filmstrip** on the left by default (`Prefs::filmstrip_left`); saved preferences
+  keep their side.
+- **Reframe marks:** `Geometry::cropped`, `straightened`, `perspective_used` and
+  `reframed` (settings.rs). Thumbnails of photos with any of the three get a badge (the
+  crop glyph with a turn arrow, bottom left; Phosphor has no crop-and-rotate icon),
+  read from the sidecar by the thumbnail threads and kept current for the open photo.
+  The Crop, Straighten and Perspective buttons get a faint accent line under the icon
+  when the open photo uses that tool (`widgets::tool_toggle`). A crop counts when it is
+  smaller than, or off the center of, what the angle alone leaves.
+- **Testing:** unit tests (crop tool: a drag outside the box changes nothing; geometry
+  marks), and a headless smoke run: the four example lines appear, dragging one end
+  saves only that guide, the filmstrip starts on the left. No screenshots were looked
+  at.
 
 ## Known issues / next technical work
 
@@ -396,6 +421,12 @@ Requested by the owner (requirements.md, fifth session):
 - The resolution tag is 300 ppi. Keep it, or 240 like Lightroom?
 
 ## Decisions log
+
+- **Session 12 choices** (revisit if wrong):
+  - The perspective tool's example lines aren't saved until moved, so opening the tool
+    edits nothing; a moved example line keeps the others as examples.
+  - The filmstrip badge treats a perspective with fewer than two guides of a kind, or
+    with only upright guides, as unused, like the renderer.
 
 - **Session 11 choices** (revisit if wrong):
   - Perspective fills the frame with the largest rectangle of the photo's shape, as

@@ -6,7 +6,8 @@
 //! `k`. A `View` is that scale plus the screen position of the image center. When idle
 //! the view fits the whole turned photo in the canvas; during a drag it is frozen (and
 //! while rotating it is pinned to the crop center, so the box stays put and the photo
-//! turns beneath it). After a rotation it eases back to the fit.
+//! turns beneath it). After a rotation it eases back to the fit. In crop mode only the
+//! knob above the box rotates; a press outside the box does nothing.
 //!
 //! Every drag result is computed from the state captured when the button went down and
 //! the current pointer position, so slow frames (big pointer jumps) give the same result
@@ -38,7 +39,7 @@ const ANIM_SECS: f64 = 0.25;
 const MIN_LINE: f32 = 10.0;
 /// Cells of the fine grid along the crop's long side (the short side gets as many as
 /// keep them about square). Fixed: turning or resizing never changes the count.
-const FINE_GRID: f32 = 16.0;
+const FINE_GRID: f32 = 24.0;
 
 const DIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 153);
 const OUTLINE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
@@ -54,8 +55,9 @@ pub enum CropMode {
 enum Grab {
     Move,
     Handle(Handle),
-    /// Dragging outside the crop rotates around the crop center.
-    Rotate,
+    /// Outside the crop box: nothing.
+    Nothing,
+    /// The knob above the box: rotates around the crop center.
     Knob,
     Ruler,
     Line,
@@ -63,7 +65,7 @@ enum Grab {
 
 impl Grab {
     fn rotates(self) -> bool {
-        matches!(self, Grab::Rotate | Grab::Knob | Grab::Ruler | Grab::Line)
+        matches!(self, Grab::Knob | Grab::Ruler | Grab::Line)
     }
 }
 
@@ -250,12 +252,12 @@ impl CropTool {
                 if in_x && (p.y - r.bottom()).abs() <= EDGE_HIT || mid_hit((p.y - r.bottom()).abs(), p.x - r.center().x, 10.0) {
                     return Grab::Handle((0, 1));
                 }
-                if r.contains(p) { Grab::Move } else { Grab::Rotate }
+                if r.contains(p) { Grab::Move } else { Grab::Nothing }
             }
         }
     }
 
-    fn cursor(grab: Grab, active: bool) -> CursorIcon {
+    fn cursor(grab: Grab) -> CursorIcon {
         match grab {
             Grab::Move => CursorIcon::Move,
             Grab::Handle((dx, dy)) => match (dx, dy) {
@@ -264,15 +266,9 @@ impl CropTool {
                 (_, 0) => CursorIcon::ResizeHorizontal,
                 _ => CursorIcon::ResizeVertical,
             },
+            Grab::Nothing => CursorIcon::Default,
             // Drawn by `rotate_cursor`: no system cursor turns.
-            Grab::Rotate => CursorIcon::None,
-            Grab::Knob => {
-                if active {
-                    CursorIcon::Grabbing
-                } else {
-                    CursorIcon::Grab
-                }
-            }
+            Grab::Knob => CursorIcon::None,
             Grab::Ruler => CursorIcon::ResizeHorizontal,
             Grab::Line => CursorIcon::Crosshair,
         }
@@ -360,7 +356,8 @@ impl CropTool {
                     let target = d.start.handle_pos(hd) + delta;
                     Some(crop::resize(&d.start, hd, target, g.aspect as f64, min, w, h))
                 }
-                Grab::Rotate | Grab::Knob => {
+                Grab::Nothing => None,
+                Grab::Knob => {
                     let a = screen_angle(d.press - d.pivot, p - d.pivot);
                     Some(crop::rotate(&d.start, d.start.angle.to_degrees() - a.to_degrees(), w, h))
                 }
@@ -435,7 +432,7 @@ impl CropTool {
         let hover_grab = latest.filter(|p| resp.hovered() && canvas.contains(*p)).map(|p| Self::hit(p, r, ruler, mode));
         let active = self.drag.as_ref().map(|d| d.grab);
         if let Some(gr) = active.or(hover_grab) {
-            ui.ctx().set_cursor_icon(Self::cursor(gr, active.is_some()));
+            ui.ctx().set_cursor_icon(Self::cursor(gr));
         }
         let hot = active.or(hover_grab);
 
@@ -451,7 +448,7 @@ impl CropTool {
         painter.add(dim_mesh(&quad, r));
 
         // Grid.
-        let rotating = active.is_some_and(|a| matches!(a, Grab::Rotate | Grab::Knob | Grab::Ruler));
+        let rotating = active.is_some_and(|a| matches!(a, Grab::Knob | Grab::Ruler));
         if mode == CropMode::Straighten || rotating {
             let alpha = if rotating { 60 } else { 38 };
             fine_grid(&painter, r, Color32::from_white_alpha(alpha));
@@ -497,7 +494,7 @@ impl CropTool {
         if let Some(ru) = ruler {
             draw_ruler(&painter, ru, g.angle, active == Some(Grab::Ruler) || hover_grab == Some(Grab::Ruler));
         }
-        if active.or(hover_grab) == Some(Grab::Rotate)
+        if active.or(hover_grab) == Some(Grab::Knob)
             && let Some(p) = latest
         {
             rotate_cursor(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("rotate cursor"))), p);
@@ -836,16 +833,16 @@ mod tests {
     }
 
     #[test]
-    fn crop_tool_outside_drag_rotates_and_stays_inside() {
+    fn crop_tool_outside_drag_does_nothing() {
         let mut h = H::new(CropMode::Crop);
         h.g = Geometry { crop_cx: 0.3, crop_cy: 0.7, crop_w: 0.5, crop_h: 0.5, ..Default::default() };
         h.frame(vec![]);
+        let before = h.g.clone();
         let r = h.rect();
         let a = pos2(canvas().right() - 5.0, r.center().y);
         let path = steps(a, pos2(a.x, canvas().bottom() - 5.0), 7);
         h.drag(a, &path);
-        h.inside();
-        assert!(h.g.angle < -5.0, "{}", h.g.angle);
+        assert_eq!(h.g, before);
     }
 
     #[test]

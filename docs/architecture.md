@@ -158,10 +158,12 @@ shader.
   selected mask's controls, or the export settings.
 - **Perspective tool** (`Tool::Perspective`, `view.rs` `guides_overlay`): the preview
   renders the photo without perspective or crop; guides are edited in oriented px and
-  stored in normalized sensor px. The crop tool renders the corrected frame.
+  stored in normalized sensor px. On a photo without guides, `LjosApp::guide_hints`
+  holds four example lines (`STARTER_GUIDES`) that become guides when dragged. The crop
+  tool renders the corrected frame.
 - **Single `LjosApp` state.** It holds the photos list, current settings plus last-saved
   copy, per-photo undo/redo stacks, the settings clipboard, the tool (`None` | `Crop` |
-  `Straighten` | `WbPicker` | `HslPicker`), a source cache (3 `Arc<Source>`) and the `View`.
+  `Straighten` | `Perspective` | `WbPicker` | `HslPicker`), a source cache (3 `Arc<Source>`) and the `View`.
 - **Undo.** A step is committed when the settings differ from the last step, no button
   is held and 300 ms passed since the last change (so a slider drag is one step), and
   before undo/redo, paste and photo switches. 200 steps per photo, for the session.

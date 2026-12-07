@@ -64,6 +64,9 @@ pub struct Photo {
     pub mark: Mark,
     pub thumb: Option<eframe::egui::TextureHandle>,
     pub thumb_failed: bool,
+    /// Crop, straighten or perspective is used (from the sidecar; the open photo's is
+    /// kept current by the app).
+    pub reframed: bool,
 }
 
 impl Photo {
@@ -73,6 +76,7 @@ impl Photo {
             mark: Mark::of(&path),
             thumb: None,
             thumb_failed: false,
+            reframed: false,
             path,
         }
     }
@@ -81,6 +85,7 @@ impl Photo {
 pub struct Thumb {
     pub path: PathBuf,
     pub image: Option<eframe::egui::ColorImage>,
+    pub reframed: bool,
 }
 
 /// Background thumbnail decoding: a LIFO-ish queue served by a few threads.
@@ -113,7 +118,8 @@ impl ThumbWorkers {
                         let image = crate::catch(|| raw::embedded_preview(&path, THUMB_SIZE)).ok().map(|img| {
                             eframe::egui::ColorImage::from_rgb([img.width() as usize, img.height() as usize], img.as_raw())
                         });
-                        if tx.send(Thumb { path, image }).is_err() {
+                        let reframed = crate::xmp::read(&path).ok().flatten().is_some_and(|s| s.geometry.reframed());
+                        if tx.send(Thumb { path, image, reframed }).is_err() {
                             return;
                         }
                         ctx.request_repaint();
