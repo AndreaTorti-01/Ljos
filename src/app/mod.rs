@@ -1458,10 +1458,13 @@ impl LjosApp {
             ui.add_space(10.0);
             let shown = self.shown().len();
             let sel = self.targets().len();
-            let text = if compact { format!("{sel}/{shown}") } else { format!("{sel} of {shown} selected") };
-            let r = ui.label(egui::RichText::new(&text).size(11.0).color(theme::TEXT_WEAK)).on_hover_text("Ctrl+click adds or removes a photo, Shift+click selects a range, Ctrl+A selects all");
-            widgets::mark_text(ui, "selection", r.rect, &text);
-            ui.add_space(6.0);
+            // The count only matters once more than one photo is selected.
+            if sel > 1 {
+                let text = if compact { format!("{sel}/{shown}") } else { format!("{sel} of {shown} selected") };
+                let r = ui.label(egui::RichText::new(&text).size(11.0).color(theme::TEXT_WEAK)).on_hover_text("Ctrl+click adds or removes a photo, Shift+click selects a range, Ctrl+A selects all");
+                widgets::mark_text(ui, "selection", r.rect, &text);
+                ui.add_space(6.0);
+            }
             if let Some(job) = &self.batch {
                 let (d, t) = job.progress();
                 ui.add(egui::ProgressBar::new(d as f32 / t.max(1) as f32).desired_width(70.0).desired_height(6.0))
@@ -1546,8 +1549,10 @@ impl eframe::App for LjosApp {
         }
         self.receive_batch();
         self.ensure_loaded();
-        // A drag (slider, crop, pan) keeps the pointer inside the window.
-        let dragging = ctx.dragged_id().is_some() || self.crop.dragging();
+        // A drag (slider, crop, pan) keeps the pointer inside the window. Not while the
+        // crop knob turns the photo: its cursor is drawn and the system one hidden, and
+        // Windows pins a hidden, confined cursor to the window's center.
+        let dragging = (ctx.dragged_id().is_some() || self.crop.dragging()) && !self.crop.hides_cursor();
         if dragging != self.cursor_grabbed {
             self.cursor_grabbed = dragging;
             let g = if dragging { egui::CursorGrab::Confined } else { egui::CursorGrab::None };

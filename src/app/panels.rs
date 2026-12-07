@@ -584,20 +584,14 @@ Drag an end or a line to move it, or draw a new one. Double-click a line or pres
     })
     .response
     .on_hover_text("Aspect ratio");
-    // In the perspective tool, the reset removes the guides; elsewhere it resets the
-    // crop and the angle and keeps them.
+    // The reset clears the crop, the angle and the perspective guides (the perspective
+    // tool then shows its example lines again).
     let g = &app.settings.geometry;
-    let guides = app.tool == Tool::Perspective;
-    let plain = crate::settings::Geometry { quarter_turns: g.quarter_turns, guides: g.guides.clone(), ..Default::default() };
-    let edited = if guides { !g.guides.is_empty() } else { *g != plain };
-    let tip = if guides { "Remove the perspective guides" } else { "Reset the crop and the angle" };
-    if ui.add_enabled_ui(edited, |ui| widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, tip)).inner.clicked() {
-        if guides {
-            app.settings.geometry.guides.clear();
-            app.guide_hints_for = None;
-        } else {
-            app.settings.geometry = plain;
-        }
+    let plain = crate::settings::Geometry { quarter_turns: g.quarter_turns, ..Default::default() };
+    let edited = *g != plain;
+    if ui.add_enabled_ui(edited, |ui| widgets::icon_button(ui, ph::ARROW_COUNTER_CLOCKWISE, "Reset the crop, the angle and the perspective")).inner.clicked() {
+        app.settings.geometry = plain;
+        app.guide_hints_for = None;
     }
 }
 

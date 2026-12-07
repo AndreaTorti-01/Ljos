@@ -202,6 +202,11 @@ impl CropTool {
         self.drag.is_some()
     }
 
+    /// The system cursor is hidden for a drag (the knob's rotation cursor is drawn).
+    pub fn hides_cursor(&self) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.grab == Grab::Knob)
+    }
+
     /// Area the photo is fitted in, and the ruler (straighten mode).
     fn layout(canvas: Rect, mode: CropMode) -> (Rect, Option<Rect>) {
         match mode {

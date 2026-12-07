@@ -340,6 +340,14 @@ Requested by the owner (requirements.md, fifth session):
   The Crop, Straighten and Perspective buttons get a faint accent line under the icon
   when the open photo uses that tool (`widgets::tool_toggle`). A crop counts when it is
   smaller than, or off the center of, what the angle alone leaves.
+- **Geometry reset** (top bar) clears the crop, the angle and the perspective guides,
+  in every tool.
+- **Crop knob fix:** the knob hides the system cursor to draw the rotation one, and
+  Windows pins a hidden cursor that is confined to the window at the window's center,
+  so the drag jumped there. The pointer is no longer confined during a knob drag
+  (`CropTool::hides_cursor`); sliders hide it too but read raw mouse motion.
+- **Selection count** above the filmstrip only shows with more than one photo
+  selected.
 - **Testing:** unit tests (crop tool: a drag outside the box changes nothing; geometry
   marks), and a headless smoke run: the four example lines appear, dragging one end
   saves only that guide, the filmstrip starts on the left. No screenshots were looked
