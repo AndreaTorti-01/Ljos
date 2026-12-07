@@ -507,20 +507,21 @@ impl CropTool {
     }
 }
 
-/// The rotation cursor: a quarter arc with an arrowhead at each end, white on a dark
-/// outline, around the pointer.
+/// The rotation cursor: an arc over the pointer, symmetric left to right, with an
+/// arrowhead at each end, white on a dark outline.
 fn rotate_cursor(painter: &egui::Painter, at: Pos2) {
-    let r = 9.0;
-    let c = at + vec2(-3.0, 3.0);
-    let (a0, a1) = (-std::f32::consts::PI * 0.5, 0.0);
+    use std::f32::consts::PI;
+    let r = 10.0;
+    let c = at + vec2(0.0, 4.0);
+    let (a0, a1) = (-PI * 0.8, -PI * 0.2);
     let arc: Vec<Pos2> = (0..=12).map(|i| a0 + (a1 - a0) * i as f32 / 12.0).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
     let head = |tip: Pos2, dir: Vec2| {
         let n = vec2(-dir.y, dir.x);
         vec![tip + dir * 4.5, tip + n * 4.0, tip - n * 4.0]
     };
     // Tangents at the ends, pointing away from the arc.
-    let h0 = head(arc[0], vec2(-1.0, 0.0));
-    let h1 = head(arc[12], vec2(0.0, 1.0));
+    let h0 = head(arc[0], vec2(a0.sin(), -a0.cos()));
+    let h1 = head(arc[12], vec2(-a1.sin(), a1.cos()));
     for (w, col) in [(4.0, Color32::from_black_alpha(200)), (1.6, Color32::WHITE)] {
         painter.add(egui::Shape::line(arc.clone(), Stroke::new(w, col)));
         let st = if w > 2.0 { Stroke::new(2.0, col) } else { Stroke::NONE };

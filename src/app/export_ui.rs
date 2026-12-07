@@ -876,7 +876,11 @@ impl ExportUi {
         center = Pos2::new(clamp(center.x, half.x, img.x), clamp(center.y, half.y, img.y));
         if let Some(v) = &mut p.view {
             *v = (scale, center);
-            ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            // The hand only over the preview, and only where there is something to pan.
+            let pannable = img.x * scale > rect.width() + 0.5 || img.y * scale > rect.height() + 0.5;
+            if pannable && (resp.hovered() || resp.dragged()) {
+                ui.ctx().set_cursor_icon(if resp.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+            }
         }
         let origin = rect.center() - center.to_vec2() * scale;
         for (r, t) in &s.tiles {
