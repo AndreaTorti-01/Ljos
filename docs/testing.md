@@ -1,7 +1,8 @@
 # Testing and visual verification
 
-The owner requires both kinds of checks: unit tests, and a look at real renders and the
-running UI. The cloud container has no GPU. wgpu runs on lavapipe (software Vulkan), and
+By default a change gets light checks only: `cargo test --release` (short output), the
+build, and a smoke test that starts the app and sees it open. The headless GUI runs and
+CLI comparisons below are for when the owner asks for thorough testing. The cloud container has no GPU. wgpu runs on lavapipe (software Vulkan), and
 the GUI runs on Xvfb.
 
 On the owner's Windows machine (RTX 3060), CLI renders run natively on the GPU: a
@@ -26,7 +27,9 @@ from Windows").
 - presets keep geometry and reset the look; EXIF orientations (mirrored ones too)
 - tile splitting covers the rectangle
 - Gold 200 LUT sanity
-- reject moves (both sidecars); an Adobe `.xmp` seeds the first `.xmp2`
+- marks move raw and sidecars between the folder and `ljos-done/`, `ljos-rejected/`;
+  scans find photos in all three, and a single file after it moved; an Adobe `.xmp`
+  seeds the first `.xmp2`
 - exports never overwrite (free name, no-clobber link)
 
 Nothing exercises the GPU pipeline yet. Use CLI renders for that.
@@ -214,7 +217,7 @@ full-quality waits. The re-check, run with the quick preview and the rules below
 took 4 minutes and 17 tool calls; the flows at zoom 1 took under a minute.
 
 - One `start` for the whole run: copy enough photos for every flow into one folder
-  and put flows that move or delete files (reject, export and move) last.
+  and put flows that move files (marks) last.
 - Values the code computes (white balance temperatures, slider math, crop math) belong
   in unit tests, not GUI reads. The GUI check reads one value to see the wiring.
 - Check a behaviour once: one click per format button, one Esc and one X close, one
@@ -255,7 +258,7 @@ Earlier briefs covered:
 - grading wheels
 - effects and the Gold 200 presets
 - lens combo
-- reject/move
+- marks (done, rejected), filter, selection
 - export (EXIF/ICC)
 - Fit/100%/pan
 - wheel zoom, Alt views, undo/redo, copy/paste
@@ -269,5 +272,7 @@ EXIF ISO and Orientation, because `identify` doesn't show them; PIL's `getexif()
 ## Before committing
 
 - Run `cargo build --release` (no warnings) and `cargo test --release`.
-- If rendering or color changed, look at a before/after CLI comparison.
-- If the UI changed, take a screenshot of the affected panel or tool.
+- Smoke test: start the app (`ljos <a raw>`, or `tools/ui.sh start` headless) and check
+  that it opens and shows the photo.
+- Only when the owner asks for thorough testing: a before/after CLI comparison for
+  rendering or color changes, screenshots of the changed UI.

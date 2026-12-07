@@ -172,7 +172,7 @@ The owner asked for these (several were first-session proposals):
   closing for good after choosing PNG or TIFF.)
 - **Export and move rejected:** one action in the export window moves the rejected
   photos into the Rejected folder and exports all the others, stated in as few words as
-  possible.
+  possible. (Replaced in the tenth session: marks move photos on click.)
 
 ## Added in the ninth session
 
@@ -199,3 +199,28 @@ The owner asked for these (several were first-session proposals):
 - **File naming:** simple, effective, minimal, with no clutter.
 - **Metadata:** every EXIF field of the raw, GPS included, goes into the export.
 - **Filmstrip:** it keeps still while it is resized.
+
+## Added in the tenth session
+
+- **Loading:** opening a photo or a folder never freezes Ljós; a spinner shows while it
+  loads.
+- **Sliders:** a drag never takes the pointer outside the Ljós window.
+- **Photo states:** to do, done (green check) or rejected (red cross), set from two
+  buttons at the top left (or V and X) for the current photo or the selection. Marking
+  moves the raw and its sidecars into `ljos-done/` or `ljos-rejected/` at once, so the
+  states survive restarts; opening a folder reads both subfolders too. Files moved by
+  hand while Ljós is open are followed.
+- **Filter and counts:** above the filmstrip, how many photos are in each state, and a
+  filter to show only one state.
+- **Selection:** Ctrl and Shift clicks in the filmstrip select several photos, with "k
+  of n selected" in small text; marks, presets, paste and export act on them.
+- **Presets on many photos:** Reset, Auto or Kodak Gold 200 on every photo shown or on
+  the selection, after a confirmation, in the background.
+- **Export:** only photos marked done are exported together, with a short note saying
+  how many are left to do or rejected; no more moving on export.
+- **Crop and straighten:** a rotation cursor on the rotate area; the grid keeps its
+  number of rows and columns; the straighten ruler is at the top.
+- **Histogram:** Camera Raw's clipping indicators in its top corners.
+- **Filmstrip:** no dot on edited photos.
+- **Top bar:** the right-hand buttons together, the monitor profile to their left.
+- **Testing:** light by default (CLAUDE.md, "Testing is light by default").

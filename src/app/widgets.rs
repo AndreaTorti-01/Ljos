@@ -414,7 +414,10 @@ impl<'a> Slider<'a> {
 
 /// Histogram (R, G, B and luminance, 256 bins each), drawn as smooth curves resampled
 /// to the widget's width.
-pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32) {
+/// The histogram, with Camera Raw's clipping indicators in its top corners: each is lit
+/// in the color of the channels clipped at black (left) or white (right); a click shows
+/// that clipping on the photo (`clip`: shadows, highlights).
+pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32, clip: &mut [bool; 2]) {
     let w = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
     let p = ui.painter_at(rect);
@@ -422,6 +425,30 @@ pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32) {
     for k in 1..4 {
         let x = rect.left() + rect.width() * k as f32 / 4.0;
         p.line_segment([Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)], Stroke::new(1.0, Color32::from_white_alpha(10)));
+    }
+    for (side, bin) in [(0usize, 0usize), (1, 255)] {
+        let lit = |c: usize| hist.is_some_and(|h| h[c * 256 + bin] > 0);
+        let (r, g, b) = (lit(0), lit(1), lit(2));
+        let s: f32 = 9.0;
+        let (corner, dx) = if side == 0 { (rect.left_top() + Vec2::new(4.0, 4.0), s) } else { (rect.right_top() + Vec2::new(-4.0, 4.0), -s) };
+        let hit = Rect::from_two_pos(corner - Vec2::new(dx.signum() * 3.0, 3.0), corner + Vec2::new(dx + dx.signum() * 3.0, s + 3.0));
+        let what = if side == 0 { "shadow" } else { "highlight" };
+        let resp = ui.interact(hit, ui.scope_id().with(("clip", side)), Sense::click()).on_hover_text(format!(
+            "Show {what} clipping on the photo (J: both)
+Lit when a channel is clipped; its color says which",
+        ));
+        mark_text(ui, &format!("clip:{what}s"), hit, if clip[side] { "on" } else { "off" });
+        if resp.clicked() {
+            clip[side] = !clip[side];
+        }
+        let fill = if r || g || b {
+            Color32::from_rgb(if r { 235 } else { 40 }, if g { 235 } else { 40 }, if b { 235 } else { 40 })
+        } else {
+            Color32::from_gray(60)
+        };
+        let tri = vec![corner, corner + Vec2::new(dx, 0.0), corner + Vec2::new(0.0, s)];
+        let stroke = if clip[side] || resp.hovered() { Stroke::new(1.5, Color32::WHITE) } else { Stroke::NONE };
+        p.add(Shape::convex_polygon(tri, fill, stroke));
     }
     let Some(h) = hist else { return };
     // Gaussian smoothing over bins (σ = 1.2 bins), then a robust scale.
@@ -651,6 +678,16 @@ pub fn icon_toggle(ui: &mut egui::Ui, on: bool, icon: &str, tip: &str) -> egui::
     let r = ui.add(egui::Button::selectable(on, egui::RichText::new(icon).size(16.0))).on_hover_text(tip);
     mark(ui, &format!("button:{}", tip_name(tip)), r.rect);
     r
+}
+
+/// A photo-state toggle: the icon in its color, or filled with it when on.
+pub fn mark_toggle(ui: &mut egui::Ui, on: bool, icon: &str, color: Color32, tip: &str) -> egui::Response {
+    let text = egui::RichText::new(icon).size(16.0).strong().color(if on { Color32::from_gray(18) } else { color });
+    let mut b = egui::Button::new(text);
+    if on {
+        b = b.fill(color);
+    }
+    ui.add(b).on_hover_text(tip)
 }
 
 // ---- Widget map for headless tests (LJOS_UI_DUMP) ----

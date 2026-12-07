@@ -11,7 +11,6 @@ sample raws.
 - **Import and library**
   - Open files or folders; filmstrip with embedded-preview thumbnails.
   - ←/→ to navigate; X or right-click to mark rejected.
-  - "Move rejected" moves raw + sidecar into `Rejected/`.
 - **Pipeline**
   - RCD demosaic.
   - Wavelet luma/chroma NR with detail sliders.
@@ -243,6 +242,49 @@ Requested by the owner (requirements.md, fifth session):
     - cancelling waited for the current photo to finish;
     - Esc closed the window instead of an open popup.
 
+## Done (session 10, 2026-12)
+
+- **Photo states** (`library.rs`): to do, done, rejected, given by the folder: the
+  library folder, `ljos-done/`, `ljos-rejected/`. V and X (or the two buttons at the
+  top left) toggle them for the current photo or the selection, moving the raw and its
+  sidecars at once; right-click rejects. Opening a folder reads the two subfolders;
+  opening one of them opens its library folder. Exports without a chosen folder go to
+  the library folder, not into a state subfolder.
+- **Files moved by hand:** the library is rescanned every 2 s on a background thread.
+  A photo found under another state or folder keeps its edits, undo history and
+  thumbnail; new files are added; a missing one leaves (if it was the photo being
+  edited, its unsaved edits are dropped, with a message). Scans sent before one of
+  Ljós's own moves are ignored.
+- **No freeze on open:** the folder scan runs on that thread, with a spinner in the
+  canvas; no sidecar is read to list photos.
+- **Filmstrip header:** filter chips with counts (All, To do, Done, Rejected), "k of n
+  selected", a menu applying Reset, Auto or Kodak Gold 200 to every photo shown
+  (rejected ones left out unless only they are shown), and the batch's progress.
+- **Selection:** Ctrl+click, Shift+click (range from the current photo), Ctrl+A. The
+  presets, paste, marks and export act on it.
+- **Batches** (`app/batch.rs`): after a confirmation, one photo at a time in the
+  background (Auto and Gold 200 decode each raw to measure it; Reset and paste only
+  rewrite sidecars). Each photo's undo history gets its old settings.
+- **Export:** "This photo", "k selected" and "n done"; a note says how many are still
+  to do or rejected. The move-on-export box is gone.
+- **Drags** (sliders, crop, pan) confine the pointer to the window
+  (`CursorGrab::Confined`).
+- **Crop and straighten:** a drawn rotation cursor (no system has one); the fine grid
+  has 16 cells along the long side whatever the size; the straighten ruler is at the
+  top.
+- **Histogram clipping indicators:** triangles in its top corners, lit in the colors of
+  the channels at 0 or 255; a click (or J for both) shows clipped shadows blue and
+  highlights red on the photo (overlay 7 in `pipeline.wgsl`).
+- **Top bar:** the move-rejected button is gone (it was the unclear third icon); the
+  right group is Export, interface size, filmstrip side, then the monitor profile.
+- The edited dot on thumbnails is gone.
+- **Testing** is light by default (CLAUDE.md); this session: unit tests and a smoke
+  start.
+- **Choices made:** the state is the folder alone (`xmp:Rating` −1 from older sidecars
+  is ignored; a photo rejected by an earlier version, still in the folder, shows as to
+  do, and old `Rejected/` folders are not read); a name taken in the destination gets
+  `-1`; the filter resets to All when a library opens.
+
 ## Known issues / next technical work
 
 - **Maker notes** don't pass to exports: rawler doesn't read them as a block. TIFF
@@ -278,10 +320,12 @@ Requested by the owner (requirements.md, fifth session):
 - **Filmstrip thumbnails** are the camera's embedded previews: edits and crops don't show.
 - **Thumbnails are never evicted**, about 270 KB each. Thumbnail workers decode the full
   embedded JPEG; they could use the small EXIF thumbnail first.
-- **Un-rejecting sets the rating to 0.** Earlier stars are lost, which matches Lightroom's
-  behaviour.
+- **Not checked in the running GUI** (session 10, light testing): the filmstrip
+  header at the narrowest left filmstrip and at interface zoom 1.25, the confirmation
+  window, the rotation cursor, the clipping overlay, and `CursorGrab::Confined` on
+  Windows. The next thorough test pass should cover them.
 - **NEF + JPEG pairs.** A sidecar path is `<stem>.xmp2`, so `A.NEF` and `A.DNG` would share
-  one. Rejecting moves only the raw and its sidecar, not a paired JPEG.
+  one. Marking moves only the raw and its sidecars, not a paired JPEG.
 - **No GPU tests.** A CPU reference oracle for a few passes would help; LightCraft does
   this.
 - **Clippy** has 22 style lints (constant `chunks_exact` sizes, casts to the same

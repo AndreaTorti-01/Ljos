@@ -1,5 +1,6 @@
 //! The Ljós desktop application (egui on the same wgpu device as the pipeline).
 
+mod batch;
 mod crop_tool;
 mod export_ui;
 mod panels;
@@ -22,7 +23,7 @@ use crate::export::{self, ExportOptions};
 use crate::film::FilmLut;
 use crate::gpu::Gpu;
 use crate::lens::LensCorrection;
-use crate::library::{self, Photo, ThumbWorkers};
+use crate::library::{self, Mark, Photo, Scope, ThumbWorkers};
 use crate::render::{self, Renderer, Source};
 use crate::settings::{FilmProfile, Geometry, Preset, Settings};
 use crate::xmp;
@@ -48,12 +49,12 @@ pub struct Prefs {
 
 /// Filmstrip size limits: small enough to recognize a photo, large enough to compare a
 /// few, never more than a third of a 1080 px tall window.
-const FILMSTRIP_H: (f32, f32) = (70.0, 260.0);
+const FILMSTRIP_H: (f32, f32) = (96.0, 280.0);
 const FILMSTRIP_W: (f32, f32) = (100.0, 360.0);
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0, filmstrip_h: 100.0, filmstrip_w: 150.0, export_strip_left: None }
+        Self { export: ExportOptions::default(), filmstrip_left: false, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None }
     }
 }
 
@@ -164,6 +165,33 @@ pub struct LjosApp {
     photos: Vec<Photo>,
     thumbs: ThumbWorkers,
     current: Option<usize>,
+    /// Other selected photos (Ctrl/Shift+click); the current one is always selected.
+    selection: HashSet<PathBuf>,
+    /// Only photos in this state are shown; `None`: all.
+    filter: Option<Mark>,
+    /// The folders and files the library holds, rescanned every few seconds so that
+    /// files moved by hand show up where they are.
+    scope: Scope,
+    scanner: library::Scanner,
+    /// Generation of the last scan request sent, and the first one whose result is
+    /// still valid (a photo moved by Ljós makes older results stale).
+    scan_sent: u64,
+    scan_valid_from: u64,
+    /// Generation of the last scan result received.
+    scan_done: u64,
+    last_scan: Instant,
+    /// A library being opened: its scope and scan generation, until the scan arrives.
+    opening: Option<(u64, Scope)>,
+    /// Paths of photos that moved, to their new path (for loads and thumbnails in flight).
+    moved: HashMap<PathBuf, PathBuf>,
+    /// A preset or paste running on many photos.
+    batch: Option<batch::Job>,
+    /// A batch waiting for the user's confirmation.
+    confirm: Option<(batch::Op, Vec<PathBuf>, usize)>,
+    /// Clipping shown on the photo (shadows, highlights), from the histogram's corners.
+    pub clip_show: [bool; 2],
+    /// The pointer is kept inside the window during a drag.
+    cursor_grabbed: bool,
     /// Scroll the filmstrip to the current photo (once, after the selection changes).
     scroll_to_current: bool,
     cache: Vec<(PathBuf, Arc<Source>)>,
@@ -280,6 +308,20 @@ impl LjosApp {
             photos: Vec::new(),
             thumbs,
             current: None,
+            selection: HashSet::new(),
+            filter: None,
+            scope: Scope::default(),
+            scanner: library::Scanner::new(ctx.clone()),
+            scan_sent: 0,
+            scan_valid_from: 0,
+            scan_done: 0,
+            last_scan: Instant::now(),
+            opening: None,
+            moved: HashMap::new(),
+            batch: None,
+            confirm: None,
+            clip_show: [false; 2],
+            cursor_grabbed: false,
             scroll_to_current: false,
             cache: Vec::new(),
             loading: HashSet::new(),
@@ -330,22 +372,302 @@ impl LjosApp {
         self.status_time = Instant::now();
     }
 
-    /// Adds files/folders to the library (replacing it).
+    /// Opens files and folders (replacing the library). The folders are read in the
+    /// background; the library changes when the scan arrives.
     pub fn open(&mut self, inputs: &[PathBuf]) {
         // Absolute paths: exports go next to the raw, whatever the working directory.
         let inputs: Vec<PathBuf> = inputs.iter().map(|p| std::path::absolute(p).unwrap_or_else(|_| p.clone())).collect();
-        let paths = library::expand(&inputs);
-        if paths.is_empty() {
+        let scope = Scope::of(&inputs);
+        if scope.is_empty() {
+            if !inputs.is_empty() {
+                self.set_status("No raw photos there");
+            }
             return;
         }
+        let g = self.request_scan(scope.clone());
+        self.opening = Some((g, scope));
+    }
+
+    /// Whether a library is being opened (the window shows a spinner meanwhile).
+    pub fn opening(&self) -> bool {
+        self.opening.is_some()
+    }
+
+    fn request_scan(&mut self, scope: Scope) -> u64 {
+        self.scan_sent += 1;
+        self.scanner.request(self.scan_sent, scope);
+        self.scan_sent
+    }
+
+    /// Takes in folder scans, and asks for a new one every two seconds.
+    fn receive_scans(&mut self) {
+        while let Ok((g, paths)) = self.scanner.rx.try_recv() {
+            self.scan_done = g;
+            self.last_scan = Instant::now();
+            if let Some((og, _)) = &self.opening {
+                if g == *og {
+                    let (_, scope) = self.opening.take().unwrap();
+                    if paths.is_empty() {
+                        self.set_status("No raw photos there");
+                    } else {
+                        self.replace_library(scope, paths);
+                    }
+                }
+                continue;
+            }
+            if g >= self.scan_valid_from {
+                self.apply_scan(paths);
+            }
+        }
+        let pending = self.scan_done < self.scan_sent;
+        let due = self.last_scan.elapsed() > Duration::from_secs(2);
+        if !pending && due && self.opening.is_none() && !self.scope.is_empty() {
+            self.request_scan(self.scope.clone());
+        } else if !self.scope.is_empty() {
+            self.ctx.request_repaint_after(Duration::from_secs(2));
+        }
+    }
+
+    fn replace_library(&mut self, scope: Scope, paths: Vec<PathBuf>) {
         self.save_now();
         self.commit_history(true);
-        self.photos = paths.into_iter().map(library::photo_for).collect();
+        self.scope = scope;
+        self.photos = paths.into_iter().map(Photo::new).collect();
+        self.thumbs.clear();
         self.thumbs.request(self.photos.iter().map(|p| p.path.clone()));
         self.cache.clear();
         self.view.clear();
+        self.moved.clear();
+        self.load_errors.clear();
+        self.selection.clear();
+        self.filter = None;
         self.current = None;
         self.select(0);
+    }
+
+    /// Brings the library in line with a scan: photos moved by hand keep their edits
+    /// and thumbnails, new ones are added, missing ones leave.
+    fn apply_scan(&mut self, paths: Vec<PathBuf>) {
+        if paths.len() == self.photos.len() && paths.iter().zip(&self.photos).all(|(a, b)| *a == b.path) {
+            return;
+        }
+        let cur = self.current_path();
+        let cur_idx = self.current.unwrap_or(0);
+        let mut old: HashMap<PathBuf, Photo> = self.photos.drain(..).map(|p| (p.path.clone(), p)).collect();
+        let by_id: HashMap<_, PathBuf> = old.keys().map(|p| (library::identity(p), p.clone())).collect();
+        let now: HashSet<&PathBuf> = paths.iter().collect();
+        let (mut renames, mut added) = (Vec::new(), Vec::new());
+        for p in &paths {
+            if let Some(ph) = old.remove(p) {
+                self.photos.push(ph);
+                continue;
+            }
+            let was = by_id.get(&library::identity(p)).filter(|q| !now.contains(q)).and_then(|q| old.remove(q));
+            match was {
+                Some(mut ph) => {
+                    renames.push((ph.path.clone(), p.clone()));
+                    ph.path = p.clone();
+                    ph.mark = Mark::of(p);
+                    self.photos.push(ph);
+                }
+                None => {
+                    added.push(p.clone());
+                    self.photos.push(Photo::new(p.clone()));
+                }
+            }
+        }
+        for (a, b) in &renames {
+            self.rename_path(a, b);
+        }
+        for gone in old.keys() {
+            self.cache.retain(|(p, _)| p != gone);
+            self.selection.remove(gone);
+            self.load_errors.remove(gone);
+        }
+        self.thumbs.request(added);
+        let cur = cur.map(|c| self.translate(&c));
+        self.current = cur.as_ref().and_then(|c| self.photos.iter().position(|p| &p.path == c));
+        if let Some(c) = cur
+            && self.current.is_none()
+        {
+            // The photo being edited was moved away or deleted: its unsaved edits have
+            // no file to go to.
+            self.saved = self.settings.clone();
+            self.set_status(format!("{} is no longer in the folder", c.file_name().unwrap_or_default().to_string_lossy()));
+            self.view.clear();
+            self.select_near(cur_idx);
+        }
+    }
+
+    /// Records that a photo moved from `a` to `b` (its state changed).
+    fn rename_path(&mut self, a: &std::path::Path, b: &std::path::Path) {
+        for (p, _) in &mut self.cache {
+            if p == a {
+                *p = b.to_path_buf();
+            }
+        }
+        if let Some(h) = self.history.remove(a) {
+            self.history.insert(b.to_path_buf(), h);
+        }
+        self.loading.remove(a);
+        self.load_errors.remove(a);
+        if self.selection.remove(a) {
+            self.selection.insert(b.to_path_buf());
+        }
+        self.view.rename(a, b);
+        self.moved.insert(a.to_path_buf(), b.to_path_buf());
+    }
+
+    /// Where a photo is now, following its moves.
+    fn translate(&self, p: &std::path::Path) -> PathBuf {
+        let mut p = p.to_path_buf();
+        for _ in 0..16 {
+            match self.moved.get(&p) {
+                Some(q) => p = q.clone(),
+                None => break,
+            }
+        }
+        p
+    }
+
+    // ---- Filter and selection ------------------------------------------------------
+
+    pub fn visible(&self, i: usize) -> bool {
+        self.photos.get(i).is_some_and(|p| self.filter.is_none_or(|m| p.mark == m))
+    }
+
+    /// The photos the filmstrip shows.
+    pub fn shown(&self) -> Vec<usize> {
+        (0..self.photos.len()).filter(|&i| self.visible(i)).collect()
+    }
+
+    pub fn is_selected(&self, i: usize) -> bool {
+        Some(i) == self.current || self.photos.get(i).is_some_and(|p| self.selection.contains(&p.path))
+    }
+
+    /// What the marks, presets and paste act on: the selected photos that are shown.
+    pub fn targets(&self) -> Vec<usize> {
+        (0..self.photos.len()).filter(|&i| self.visible(i) && self.is_selected(i)).collect()
+    }
+
+    pub fn set_filter(&mut self, f: Option<Mark>) {
+        self.filter = f;
+        self.selection.clear();
+        self.scroll_to_current = true;
+        if self.current.is_none_or(|i| !self.visible(i)) {
+            self.select_near(self.current.unwrap_or(0));
+        }
+    }
+
+    /// Selects the shown photo nearest to index `i` (after it first), or none.
+    fn select_near(&mut self, i: usize) {
+        let shown = self.shown();
+        let j = shown.iter().find(|&&j| j >= i).or(shown.last()).copied();
+        match j {
+            Some(j) => self.select(j),
+            None => {
+                self.save_now();
+                self.commit_history(true);
+                self.current = None;
+            }
+        }
+    }
+
+    /// A click in the filmstrip: plain selects one photo, Ctrl adds or removes one,
+    /// Shift selects a range from the current photo.
+    fn strip_click(&mut self, i: usize, m: Modifiers) {
+        let Some(path) = self.photos.get(i).map(|p| p.path.clone()) else { return };
+        if m.shift && let Some(c) = self.current {
+            if !m.command {
+                self.selection.clear();
+            }
+            let (a, b) = (c.min(i), c.max(i));
+            for j in a..=b {
+                if self.visible(j) {
+                    self.selection.insert(self.photos[j].path.clone());
+                }
+            }
+        } else if m.command {
+            if self.is_selected(i) {
+                if self.targets().len() > 1 {
+                    self.selection.remove(&path);
+                    if self.current == Some(i) {
+                        let next = self.targets().into_iter().find(|&j| j != i);
+                        if let Some(j) = next {
+                            self.select(j);
+                        }
+                    }
+                }
+            } else {
+                if let Some(c) = self.current_path() {
+                    self.selection.insert(c);
+                }
+                self.selection.insert(path);
+                self.select(i);
+            }
+        } else {
+            self.selection.clear();
+            self.select(i);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = self.shown().into_iter().map(|i| self.photos[i].path.clone()).collect();
+    }
+
+    // ---- Marks ---------------------------------------------------------------------
+
+    /// Marks the selected photos `mark`, or back to "to do" if they all are already.
+    pub fn toggle_mark(&mut self, mark: Mark) {
+        let t = self.targets();
+        self.toggle_mark_on(&t, mark);
+    }
+
+    fn toggle_mark_on(&mut self, t: &[usize], mark: Mark) {
+        if t.is_empty() {
+            return;
+        }
+        let to = if t.iter().all(|&i| self.photos[i].mark == mark) { Mark::Todo } else { mark };
+        self.set_marks(t, to);
+    }
+
+    /// Moves photos into the folder of state `to`, with their sidecars.
+    fn set_marks(&mut self, idx: &[usize], to: Mark) {
+        // The current photo's edits go with it.
+        self.save_now();
+        let cur = self.current_path();
+        let last = idx.iter().copied().max().unwrap_or(0);
+        let mut errors = Vec::new();
+        for &i in idx {
+            let old = self.photos[i].path.clone();
+            if self.photos[i].mark == to {
+                continue;
+            }
+            match library::move_to(&old, to) {
+                Ok(new) => {
+                    let p = &mut self.photos[i];
+                    p.name = new.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    p.path = new.clone();
+                    p.mark = to;
+                    self.rename_path(&old, &new);
+                }
+                Err(e) => errors.push(format!("{e:#}")),
+            }
+        }
+        // Scans sent before these moves would put the photos back.
+        self.scan_valid_from = self.scan_sent + 1;
+        self.photos.sort_by(|a, b| a.path.file_name().cmp(&b.path.file_name()).then_with(|| a.path.cmp(&b.path)));
+        let cur = cur.map(|c| self.translate(&c));
+        self.current = cur.and_then(|c| self.photos.iter().position(|p| p.path == c));
+        if !errors.is_empty() {
+            self.set_status(format!("Not moved: {}", errors.join("; ")));
+        }
+        // A photo the filter now hides leaves the filmstrip: on to the next one.
+        if self.current.is_some_and(|i| !self.visible(i)) {
+            self.selection.clear();
+            self.select_near(last + 1);
+            self.scroll_to_current = true;
+        }
     }
 
     pub fn current_photo(&self) -> Option<&Photo> {
@@ -415,13 +737,28 @@ impl LjosApp {
         }
     }
 
+    /// Asks for the current photo's source if nothing has it yet (after a move, say).
+    fn ensure_loaded(&mut self) {
+        let Some(p) = self.current_path() else { return };
+        if !self.cache.iter().any(|(q, _)| *q == p) && !self.loading.contains(&p) && !self.load_errors.contains_key(&p) {
+            self.loading.insert(p.clone());
+            let _ = self.load_tx.send(p);
+        }
+    }
+
     fn receive_loads(&mut self) {
         while let Ok(l) = self.load_rx.try_recv() {
+            let path = self.translate(&l.path);
+            let moved = path != l.path;
             self.loading.remove(&l.path);
+            self.loading.remove(&path);
             match l.result {
+                // The file moved while it was read: read it again where it is.
+                Err(_) if moved => {}
                 Ok(src) => {
-                    self.load_errors.remove(&l.path);
-                    self.cache.push((l.path, Arc::new(src)));
+                    self.load_errors.remove(&path);
+                    self.cache.retain(|(p, _)| *p != path);
+                    self.cache.push((path, Arc::new(src)));
                     // Evict the source farthest from the current photo.
                     while self.cache.len() > CACHE_SOURCES {
                         let cur = self.current.unwrap_or(0) as i64;
@@ -433,17 +770,18 @@ impl LjosApp {
                     }
                 }
                 Err(e) => {
-                    log::error!("{}: {e}", l.path.display());
-                    self.load_errors.insert(l.path, e);
+                    log::error!("{}: {e}", path.display());
+                    self.load_errors.insert(path, e);
                 }
             }
         }
         while let Ok(t) = self.thumbs.rx.try_recv() {
-            if let Some(p) = self.photos.iter_mut().find(|p| p.path == t.path) {
+            let path = self.translate(&t.path);
+            let moved = path != t.path;
+            if let Some(p) = self.photos.iter_mut().find(|p| p.path == path) {
                 match t.image {
-                    Some(img) => {
-                        p.thumb = Some(self.ctx.load_texture(format!("thumb:{}", p.path.display()), img, egui::TextureOptions::LINEAR))
-                    }
+                    Some(img) => p.thumb = Some(self.ctx.load_texture(format!("thumb:{}", p.path.display()), img, egui::TextureOptions::LINEAR)),
+                    None if moved => self.thumbs.request([path]),
                     None => p.thumb_failed = true,
                 }
             }
@@ -452,15 +790,11 @@ impl LjosApp {
 
     fn save_now(&mut self) {
         let Some(p) = self.current_photo() else { return };
-        if self.settings != self.saved && !self.sidecar_locked {
+        // A raw moved away by hand: no sidecar next to nothing (the next scan finds it).
+        if self.settings != self.saved && !self.sidecar_locked && p.path.exists() {
             let path = p.path.clone();
             match xmp::write(&path, &self.settings, None) {
-                Ok(()) => {
-                    self.saved = self.settings.clone();
-                    if let Some(i) = self.current {
-                        self.photos[i].edited = true;
-                    }
-                }
+                Ok(()) => self.saved = self.settings.clone(),
                 Err(e) => self.set_status(format!("Saving sidecar: {e:#}")),
             }
         }
@@ -541,12 +875,18 @@ impl LjosApp {
         }
     }
 
-    /// Pastes the copied look onto this photo; its crop and rotation stay.
+    /// Pastes the copied look onto the selected photos; their crop and rotation stay.
     pub fn paste_settings(&mut self, text: Option<&str>) {
         let from_text = text
             .and_then(|t| t.strip_prefix("ljos-settings:"))
             .and_then(|j| serde_json::from_str::<Settings>(j).ok());
         let Some(mut s) = from_text.or_else(|| self.clipboard.clone()) else { return };
+        let t = self.targets();
+        if t.len() > 1 {
+            let paths = t.iter().map(|&i| self.photos[i].path.clone()).collect();
+            self.start_batch(batch::Op::Paste(Box::new(s)), paths);
+            return;
+        }
         s.geometry = self.settings.geometry.clone();
         // The lens choice describes the photo, not the look.
         s.optics.lens_override = self.settings.optics.lens_override.clone();
@@ -564,47 +904,125 @@ impl LjosApp {
 
     // ---- Library -----------------------------------------------------------------
 
-    pub fn toggle_reject(&mut self, i: usize) {
-        let Some(p) = self.photos.get_mut(i) else { return };
-        // Only xmp:Rating changes (-1 = rejected, as Lightroom writes it).
-        let rating = if p.rejected { 0 } else { -1 };
-        match xmp::write_rating(&p.path, rating) {
-            Ok(()) => p.rejected = !p.rejected,
-            Err(e) => self.set_status(format!("Saving sidecar: {e:#}")),
+    // ---- Batches -------------------------------------------------------------------
+
+    /// Asks to apply a preset to the selected photos, or with `all`, to every photo the
+    /// filmstrip shows (rejected ones left out unless the filter shows only them).
+    pub fn ask_batch(&mut self, p: Preset, all: bool) {
+        let idx = if all { self.shown() } else { self.targets() };
+        let keep_rejected = !all || self.filter == Some(Mark::Rejected);
+        let (paths, skipped): (Vec<_>, Vec<_>) = idx.iter().partition(|&&i| keep_rejected || self.photos[i].mark != Mark::Rejected);
+        let paths = paths.into_iter().map(|&i| self.photos[i].path.clone()).collect();
+        self.confirm = Some((batch::Op::Preset(p), paths, skipped.len()));
+    }
+
+    fn start_batch(&mut self, op: batch::Op, paths: Vec<PathBuf>) {
+        if self.batch.is_some() {
+            self.set_status("Wait for the running batch to finish, or stop it");
+            return;
+        }
+        if paths.is_empty() {
+            return;
+        }
+        // The worker reads the sidecars: the current edits first.
+        self.save_now();
+        self.commit_history(true);
+        self.batch = Some(batch::start(self.gpu.clone(), op, paths, self.ctx.clone()));
+    }
+
+    /// Takes in what the batch finished: the current photo shows its new settings,
+    /// and each photo's undo history gets its old ones.
+    fn receive_batch(&mut self) {
+        let Some(job) = &self.batch else { return };
+        let mut results = Vec::new();
+        while let Ok(r) = job.rx.try_recv() {
+            results.push(r);
+        }
+        let finished = job.finished();
+        let (label, total) = (job.label, job.total);
+        let mut errors = Vec::new();
+        for r in results {
+            let d = match r {
+                Ok(d) => d,
+                Err(e) => {
+                    errors.push(e);
+                    continue;
+                }
+            };
+            let path = self.translate(&d.path);
+            if self.current_path().as_ref() == Some(&path) {
+                self.commit_history(true);
+                if self.settings != d.new {
+                    let h = self.history.entry(path).or_default();
+                    h.undo.push(std::mem::replace(&mut self.hist_base, d.new.clone()));
+                    h.redo.clear();
+                    // Not marked saved: the autosave writes it again, in case it wrote
+                    // older settings while the worker was busy.
+                    self.settings = d.new;
+                    self.after_history_jump();
+                }
+            } else if d.old != d.new {
+                let h = self.history.entry(path).or_default();
+                h.undo.push(d.old);
+                h.redo.clear();
+            }
+        }
+        if !errors.is_empty() {
+            self.set_status(errors.join("\n"));
+        }
+        if finished {
+            self.batch = None;
+            if errors.is_empty() {
+                self.set_status(format!("Applied {label} to {total} photo(s)"));
+            }
         }
     }
 
-    pub fn move_rejected(&mut self) {
-        self.save_now();
-        self.commit_history(true);
-        let cur_path = self.current_path();
-        let mut moved = 0;
-        let mut errors = Vec::new();
-        self.photos.retain(|p| {
-            if !p.rejected {
-                return true;
+    /// The confirmation of a batch preset.
+    fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some((op, paths, skipped)) = &self.confirm else { return };
+        let n = paths.len();
+        let plural = if n == 1 { "photo" } else { "photos" };
+        let mut answer = None;
+        let frame = egui::Frame::popup(&ctx.global_style()).fill(theme::PANEL).inner_margin(egui::Margin::same(16)).corner_radius(10);
+        let m = egui::Modal::new(egui::Id::unique("batch confirm")).backdrop_color(Color32::from_black_alpha(160)).frame(frame).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.label(egui::RichText::new(format!("Apply {} to {n} {plural}?", op.label())).size(15.0).color(theme::TEXT));
+            ui.add_space(8.0);
+            let weak = |ui: &mut egui::Ui, t: &str| {
+                ui.label(egui::RichText::new(t).color(theme::TEXT_WEAK));
+            };
+            weak(ui, "Their looks are replaced. Crop, rotation and masks stay.");
+            if op.decodes() {
+                weak(ui, "Every raw is read again to measure it, so this takes a while. It runs in the background: you can keep working.");
             }
-            match library::move_to_rejected(&p.path) {
-                Ok(_) => {
-                    moved += 1;
-                    false
-                }
-                Err(e) => {
-                    errors.push(format!("{e:#}"));
-                    true
-                }
+            if *skipped > 0 {
+                weak(ui, &format!("{skipped} rejected {} left out.", if *skipped == 1 { "photo is" } else { "photos are" }));
             }
+            weak(ui, "Undo on a photo brings back its look, while Ljós stays open.");
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let b = egui::Button::new(egui::RichText::new(format!("Apply to {n} {plural}")).color(Color32::from_rgb(30, 22, 12))).fill(theme::ACCENT).corner_radius(6);
+                let r = ui.add_enabled(n > 0, b);
+                widgets::mark(ui, "button:Apply", r.rect);
+                if r.clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+            widgets::mark(ui, "dialog:batch", ui.min_rect());
         });
-        self.cache.retain(|(p, _)| p.exists());
-        if errors.is_empty() {
-            self.set_status(format!("Moved {moved} rejected photo(s) to \"{}\"", library::REJECTED_DIR));
-        } else {
-            self.set_status(format!("Moved {moved}; errors: {}", errors.join("; ")));
+        if m.should_close() && answer.is_none() {
+            answer = Some(false);
         }
-        let idx = cur_path.and_then(|c| self.photos.iter().position(|p| p.path == c)).unwrap_or(0);
-        self.current = None;
-        self.view.clear();
-        self.select(idx.min(self.photos.len().saturating_sub(1)));
+        if let Some(yes) = answer {
+            let (op, paths, _) = self.confirm.take().unwrap();
+            if yes {
+                self.start_batch(op, paths);
+            }
+        }
     }
 
     fn update_lens(&mut self, src: &Source) {
@@ -626,10 +1044,6 @@ impl LjosApp {
         Some(self.film.get_or_insert_with(crate::film::gold200).clone())
     }
 
-    pub fn photo_paths(&self, include_rejected: bool) -> Vec<PathBuf> {
-        self.photos.iter().filter(|p| include_rejected || !p.rejected).map(|p| p.path.clone()).collect()
-    }
-
     pub fn grain_texture(&self) -> &egui::TextureHandle {
         &self.grain
     }
@@ -641,6 +1055,7 @@ impl LjosApp {
             return;
         }
         let mut copy = false;
+        let mut all = false;
         let mut paste: Option<Option<String>> = None;
         let (undo, redo) = ctx.input_mut(|i| {
             for e in &i.events {
@@ -652,12 +1067,18 @@ impl LjosApp {
             }
             let redo = i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y);
             let undo = i.consume_key(Modifiers::COMMAND, Key::Z);
+            if i.consume_key(Modifiers::COMMAND, Key::A) {
+                all = true;
+            }
             // Paste with an empty (or non-text) system clipboard sends no Paste event.
             if paste.is_none() && i.consume_key(Modifiers::COMMAND, Key::V) {
                 paste = Some(None);
             }
             (undo, redo)
         });
+        if all {
+            self.select_all();
+        }
         if undo {
             self.undo();
         }
@@ -682,16 +1103,25 @@ impl LjosApp {
                 i.key_pressed(Key::Escape) || i.key_pressed(Key::Enter),
             )
         });
+        let (v, j) = ctx.input(|i| (plain(i, Key::V), plain(i, Key::J)));
         if let Some(i) = self.current {
-            if right && i + 1 < self.photos.len() {
-                self.select(i + 1);
-            }
-            if left && i > 0 {
-                self.select(i - 1);
+            let shown = self.shown();
+            let k = shown.iter().position(|&j| j == i);
+            let next = if right { k.and_then(|k| shown.get(k + 1)) } else if left { k.and_then(|k| k.checked_sub(1)).and_then(|k| shown.get(k)) } else { None };
+            if let Some(&n) = next {
+                self.selection.clear();
+                self.select(n);
             }
             if x {
-                self.toggle_reject(i);
+                self.toggle_mark(Mark::Rejected);
             }
+            if v {
+                self.toggle_mark(Mark::Done);
+            }
+        }
+        if j {
+            let on = !(self.clip_show[0] && self.clip_show[1]);
+            self.clip_show = [on, on];
         }
         if z {
             self.view.toggle_fit_100(None);
@@ -765,15 +1195,8 @@ impl LjosApp {
             if !has {
                 return;
             }
-            let n_rej = self.photos.iter().filter(|p| p.rejected).count();
-            let tip = format!(
-                "Move {n_rej} rejected photo(s) and their sidecars into the \"{}\" subfolder (nothing is deleted).\nReject with X or right-click.",
-                library::REJECTED_DIR
-            );
-            if ui.add_enabled_ui(n_rej > 0, |ui| widgets::icon_button(ui, ph::TRAY_ARROW_DOWN, &tip)).inner.clicked() {
-                self.move_rejected();
-            }
-            ui.add_space(6.0);
+            ui.separator();
+            self.mark_buttons(ui);
             ui.separator();
             if ui.add_enabled_ui(self.can_undo(), |ui| widgets::icon_button(ui, ph::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)")).inner.clicked() {
                 self.undo();
@@ -822,15 +1245,15 @@ impl LjosApp {
                 ui.ctx().set_zoom_factor(self.prefs.ui_zoom);
                 self.prefs.save();
             }
-            ui.add_space(6.0);
-            self.monitor_indicator(ui);
             let left = self.prefs.filmstrip_left;
             let (icon, tip) = if left { (ph::ROWS, "Filmstrip at the bottom") } else { (ph::COLUMNS, "Filmstrip on the left") };
-            if has && widgets::icon_button(ui, icon, tip).clicked() {
+            if !self.photos.is_empty() && widgets::icon_button(ui, icon, tip).clicked() {
                 self.prefs.filmstrip_left = !left;
                 self.scroll_to_current = true;
                 self.prefs.save();
             }
+            ui.add_space(14.0);
+            self.monitor_indicator(ui);
         })
         .response
         .rect
@@ -858,6 +1281,32 @@ impl LjosApp {
         }
     }
 
+    /// Done and rejected toggles for the selected photos.
+    fn mark_buttons(&mut self, ui: &mut egui::Ui) {
+        let t = self.targets();
+        let n = t.len();
+        let marks: Vec<Mark> = t.iter().map(|&i| self.photos[i].mark).collect();
+        let all = |m: Mark| n > 0 && marks.iter().all(|&k| k == m);
+        let which = if n > 1 { format!("the {n} selected photos") } else { "this photo".to_string() };
+        let items = [
+            (Mark::Done, ph::CHECK, theme::DONE, "Done", "V", library::DONE_DIR),
+            (Mark::Rejected, ph::X, theme::REJECTED, "Rejected", "X", library::REJECTED_DIR),
+        ];
+        for (m, icon, color, word, key, dir) in items {
+            let on = all(m);
+            let tip = if on {
+                format!("{word}: click to put {which} back to do ({key})")
+            } else {
+                format!("Mark {which} {} ({key}).\nThe files and their sidecars move into the \"{dir}\" subfolder.", word.to_lowercase())
+            };
+            let r = widgets::mark_toggle(ui, on, icon, color, &tip);
+            widgets::mark(ui, &format!("button:{word}"), r.rect);
+            if r.clicked() {
+                self.toggle_mark(m);
+            }
+        }
+    }
+
     /// The monitor color space the preview is converted for, or a discreet warning.
     fn monitor_indicator(&self, ui: &mut egui::Ui) {
         let (text, color, tip) = match &self.monitor {
@@ -879,15 +1328,91 @@ impl LjosApp {
     }
 
     fn filmstrip(&mut self, ui: &mut egui::Ui, vertical: bool) {
+        self.strip_header(ui, vertical);
         let scroll = std::mem::take(&mut self.scroll_to_current);
-        let out = strip::strip(ui, "filmstrip", &self.photos, self.current, vertical, scroll);
-        if let Some(i) = out.clicked {
-            self.select(i);
+        let shown = self.shown();
+        let sel: Vec<bool> = (0..self.photos.len()).map(|i| self.is_selected(i)).collect();
+        let out = strip::strip(ui, "filmstrip", &self.photos, &shown, self.current, &sel, vertical, scroll);
+        if let Some((i, m)) = out.clicked {
+            self.strip_click(i, m);
             // The user picked it: it is already in view.
             self.scroll_to_current = false;
         }
         if let Some(i) = out.secondary_clicked {
-            self.toggle_reject(i);
+            // Right-click rejects that photo (or the selection it belongs to).
+            let t = if self.is_selected(i) { self.targets() } else { vec![i] };
+            self.toggle_mark_on(&t, Mark::Rejected);
+        }
+    }
+
+    /// Above the filmstrip: the state filter with its counts, how many photos are
+    /// selected, presets for all of them, and a running batch.
+    fn strip_header(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let count = |m: Mark| self.photos.iter().filter(|p| p.mark == m).count();
+        let (todo, done, rej) = (count(Mark::Todo), count(Mark::Done), count(Mark::Rejected));
+        let mut filter = self.filter;
+        let mut ask = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let chips = [
+                (None, "", "All", self.photos.len(), theme::TEXT_WEAK),
+                (Some(Mark::Todo), ph::CIRCLE, "To do", todo, theme::TEXT_WEAK),
+                (Some(Mark::Done), ph::CHECK, "Done", done, theme::DONE),
+                (Some(Mark::Rejected), ph::X, "Rejected", rej, theme::REJECTED),
+            ];
+            for (m, icon, word, n, color) in chips {
+                let on = filter == m;
+                let mut text = egui::text::LayoutJob::default();
+                let font = egui::FontId::proportional(11.5);
+                if !icon.is_empty() {
+                    text.append(&format!("{icon} "), 0.0, egui::TextFormat::simple(font.clone(), color));
+                }
+                let label = if compact && m.is_some() { format!("{n}") } else { format!("{word} {n}") };
+                text.append(&label, 0.0, egui::TextFormat::simple(font, if on { theme::TEXT } else { theme::TEXT_WEAK }));
+                let tip = match m {
+                    None => "Show every photo".to_string(),
+                    Some(Mark::Todo) => format!("{n} to do: neither done nor rejected. Show only these."),
+                    Some(Mark::Done) => format!("{n} done (in \"{}\"). Show only these.", library::DONE_DIR),
+                    Some(Mark::Rejected) => format!("{n} rejected (in \"{}\"). Show only these.", library::REJECTED_DIR),
+                };
+                let b = ui.add(egui::Button::selectable(on, text)).on_hover_text(tip);
+                widgets::mark(ui, &format!("filter:{word}"), b.rect);
+                if b.clicked() {
+                    filter = m;
+                }
+            }
+            ui.add_space(10.0);
+            let shown = self.shown().len();
+            let sel = self.targets().len();
+            let text = if compact { format!("{sel}/{shown}") } else { format!("{sel} of {shown} selected") };
+            let r = ui.label(egui::RichText::new(&text).size(11.0).color(theme::TEXT_WEAK)).on_hover_text("Ctrl+click adds or removes a photo, Shift+click selects a range, Ctrl+A selects all");
+            widgets::mark_text(ui, "selection", r.rect, &text);
+            ui.add_space(6.0);
+            if let Some(job) = &self.batch {
+                let (d, t) = job.progress();
+                ui.add(egui::ProgressBar::new(d as f32 / t.max(1) as f32).desired_width(70.0).desired_height(6.0))
+                    .on_hover_text(format!("Applying {} to {t} photos: {d} done", job.label));
+                if widgets::icon_button(ui, ph::X, "Stop").clicked() {
+                    job.cancel();
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
+            } else {
+                let r = ui.menu_button(egui::RichText::new(format!("{} {}", ph::STACK, ph::CARET_DOWN)).size(12.0), |ui| {
+                    ui.label(egui::RichText::new("Apply to every photo shown").size(11.0).color(theme::TEXT_WEAK));
+                    for p in Preset::CHOOSABLE {
+                        if ui.button(p.name()).clicked() {
+                            ask = Some(p);
+                        }
+                    }
+                });
+                r.response.on_hover_text("Apply a preset to every photo in the filmstrip");
+            }
+        });
+        if filter != self.filter {
+            self.set_filter(filter);
+        }
+        if let Some(p) = ask {
+            self.ask_batch(p, true);
         }
     }
 
@@ -899,8 +1424,14 @@ impl LjosApp {
             src: self.source(),
             film: film_lut,
             photos: &self.photos,
-            all: self.photo_paths(false),
-            rejected: self.photos.iter().filter(|p| p.rejected).count(),
+            shown: self.shown(),
+            selected: {
+                let t = self.targets();
+                if t.len() > 1 { t.iter().map(|&i| self.photos[i].path.clone()).collect() } else { Vec::new() }
+            },
+            done: self.photos.iter().filter(|p| p.mark == Mark::Done).map(|p| p.path.clone()).collect(),
+            todo: self.photos.iter().filter(|p| p.mark == Mark::Todo).count(),
+            rejected: self.photos.iter().filter(|p| p.mark == Mark::Rejected).count(),
             display: self.display.clone(),
         };
         self.export.window(ctx, &mut self.prefs, cur);
@@ -930,12 +1461,22 @@ impl LjosApp {
 impl eframe::App for LjosApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.receive_scans();
         self.receive_loads();
+        self.receive_batch();
+        self.ensure_loaded();
+        // A drag (slider, crop, pan) keeps the pointer inside the window.
+        let dragging = ctx.dragged_id().is_some() || self.crop.dragging();
+        if dragging != self.cursor_grabbed {
+            self.cursor_grabbed = dragging;
+            let g = if dragging { egui::CursorGrab::Confined } else { egui::CursorGrab::None };
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorGrab(g));
+        }
         if let Some(msg) = self.export.poll() {
             self.set_status(msg);
         }
         // The export dialog is modal: no shortcuts behind it.
-        if !self.export.is_open() {
+        if !self.export.is_open() && self.confirm.is_none() {
             self.handle_keys(&ctx);
         }
         let before = self.settings.clone();
@@ -945,7 +1486,7 @@ impl eframe::App for LjosApp {
         let two = self.top_two_rows(ui.max_rect().width());
         egui::Panel::top("top").exact_size(if two { 80.0 } else { 40.0 }).show(ui, |ui| self.top_bar(ui));
         let has = self.current.is_some();
-        if has {
+        if !self.photos.is_empty() {
             // Resizable within limits; the size is kept in the preferences.
             if self.prefs.filmstrip_left {
                 let (lo, hi) = FILMSTRIP_W;
@@ -966,7 +1507,8 @@ impl eframe::App for LjosApp {
                 widgets::mark(ui, "filmstrip", r.response.rect);
                 self.prefs.filmstrip_h = r.response.rect.height().round().clamp(lo, hi);
             }
-        } else {
+        }
+        if !has {
             self.export.close();
         }
         if self.selected_mask.is_some_and(|i| i >= self.settings.masks.len()) {
@@ -1019,12 +1561,10 @@ impl eframe::App for LjosApp {
         if has {
             self.export_window(&ctx);
         }
+        self.confirm_window(&ctx);
         self.export.idle();
         if let Some(r) = self.export.take_request() {
             self.save_now();
-            if r.move_rejected {
-                self.move_rejected();
-            }
             let film = self.film.get_or_insert_with(crate::film::gold200).clone();
             self.export.start(r.paths, r.targets, r.replace, &self.prefs.export, film, &ctx);
         }

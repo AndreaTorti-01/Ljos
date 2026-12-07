@@ -40,7 +40,7 @@ The profile is a 3D LUT baked with [spektrafilm](https://github.com/andreavolpat
 
 ### Sidecars
 
-Edits go to `<photo>.xmp2`, with Lightroom `crs:` fields and the full settings as JSON. An Adobe `.xmp` is read but never written. X marks a reject, and the toolbar moves rejects and their sidecars to `Rejected/`. Ljós deletes nothing, and exports never overwrite a file.
+Edits go to `<photo>.xmp2`, with Lightroom `crs:` fields and the full settings as JSON. An Adobe `.xmp` is read but never written. V marks a photo done and X rejects it: the raw and its sidecars move at once into `ljos-done/` or `ljos-rejected/`, and the filmstrip filters by state. Ljós deletes nothing, and exports never overwrite a file.
 
 ### Export
 
@@ -49,7 +49,9 @@ JPEG through mozjpeg, 16-bit TIFF and PNG, in sRGB, Display P3 or Adobe RGB, and
 ## Keys
 
 - ← and → change photo
-- X marks a reject
+- V marks done, X rejects (again to undo)
+- Ctrl+click and Shift+click select several photos, Ctrl+A all of them
+- J shows clipping on the photo
 - Z toggles fit and 100%
 - C opens the crop tool, Esc leaves it
 - Ctrl+Z and Ctrl+Shift+Z undo and redo

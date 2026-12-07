@@ -12,6 +12,9 @@ pub const PANEL: Color32 = Color32::from_rgb(27, 27, 29);
 pub const CANVAS: Color32 = Color32::from_rgb(20, 20, 22);
 pub const TEXT: Color32 = Color32::from_rgb(222, 220, 216);
 pub const TEXT_WEAK: Color32 = Color32::from_rgb(140, 138, 134);
+/// Photo states: done (green check) and rejected (red cross).
+pub const DONE: Color32 = Color32::from_rgb(92, 196, 112);
+pub const REJECTED: Color32 = Color32::from_rgb(228, 76, 62);
 /// Panel background while a film look is active.
 pub const FILM_PANEL: Color32 = Color32::from_rgb(33, 29, 25);
 

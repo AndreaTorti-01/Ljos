@@ -20,7 +20,7 @@ use crate::settings::Geometry;
 
 /// Space kept around the turned photo, screen px.
 const MARGIN: f32 = 28.0;
-/// Height of the angle ruler (straighten mode), at the bottom of the canvas.
+/// Height of the angle ruler (straighten mode), at the top of the canvas.
 const RULER_H: f32 = 54.0;
 /// Hit distance of corner handles and edges, screen px.
 const HANDLE_HIT: f32 = 13.0;
@@ -36,8 +36,9 @@ const DEG_PER_PX: f64 = 0.04;
 const ANIM_SECS: f64 = 0.25;
 /// Straighten lines shorter than this (screen px) are ignored.
 const MIN_LINE: f32 = 10.0;
-/// Target spacing of the fine grid, screen px.
-const FINE_GRID: f32 = 24.0;
+/// Cells of the fine grid along the crop's long side (the short side gets as many as
+/// keep them about square). Fixed: turning or resizing never changes the count.
+const FINE_GRID: f32 = 16.0;
 
 const DIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 153);
 const OUTLINE: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
@@ -204,8 +205,8 @@ impl CropTool {
         match mode {
             CropMode::Crop => (canvas, None),
             CropMode::Straighten => {
-                let ruler = Rect::from_min_max(pos2(canvas.left(), canvas.bottom() - RULER_H), canvas.max);
-                (Rect::from_min_max(canvas.min, pos2(canvas.right(), ruler.top())), Some(ruler))
+                let ruler = Rect::from_min_max(canvas.min, pos2(canvas.right(), canvas.top() + RULER_H));
+                (Rect::from_min_max(pos2(canvas.left(), ruler.bottom()), canvas.max), Some(ruler))
             }
         }
     }
@@ -263,7 +264,8 @@ impl CropTool {
                 (_, 0) => CursorIcon::ResizeHorizontal,
                 _ => CursorIcon::ResizeVertical,
             },
-            Grab::Rotate => CursorIcon::Alias,
+            // Drawn by `rotate_cursor`: no system cursor turns.
+            Grab::Rotate => CursorIcon::None,
             Grab::Knob => {
                 if active {
                     CursorIcon::Grabbing
@@ -495,6 +497,34 @@ impl CropTool {
         if let Some(ru) = ruler {
             draw_ruler(&painter, ru, g.angle, active == Some(Grab::Ruler) || hover_grab == Some(Grab::Ruler));
         }
+        if active.or(hover_grab) == Some(Grab::Rotate)
+            && let Some(p) = latest
+        {
+            rotate_cursor(&ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("rotate cursor"))), p);
+        }
+    }
+}
+
+/// The rotation cursor: a quarter arc with an arrowhead at each end, white on a dark
+/// outline, around the pointer.
+fn rotate_cursor(painter: &egui::Painter, at: Pos2) {
+    let r = 9.0;
+    let c = at + vec2(-3.0, 3.0);
+    let (a0, a1) = (-std::f32::consts::PI * 0.5, 0.0);
+    let arc: Vec<Pos2> = (0..=12).map(|i| a0 + (a1 - a0) * i as f32 / 12.0).map(|a| c + vec2(a.cos(), a.sin()) * r).collect();
+    let head = |tip: Pos2, dir: Vec2| {
+        let n = vec2(-dir.y, dir.x);
+        vec![tip + dir * 4.5, tip + n * 4.0, tip - n * 4.0]
+    };
+    // Tangents at the ends, pointing away from the arc.
+    let h0 = head(arc[0], vec2(-1.0, 0.0));
+    let h1 = head(arc[12], vec2(0.0, 1.0));
+    for (w, col) in [(4.0, Color32::from_black_alpha(200)), (1.6, Color32::WHITE)] {
+        painter.add(egui::Shape::line(arc.clone(), Stroke::new(w, col)));
+        let st = if w > 2.0 { Stroke::new(2.0, col) } else { Stroke::NONE };
+        let fill = if w > 2.0 { Color32::from_black_alpha(200) } else { Color32::WHITE };
+        painter.add(egui::Shape::convex_polygon(h0.clone(), fill, st));
+        painter.add(egui::Shape::convex_polygon(h1.clone(), fill, st));
     }
 }
 
@@ -550,8 +580,9 @@ fn dim_mesh(quad: &[Pos2; 4], r: Rect) -> Mesh {
 
 fn fine_grid(painter: &egui::Painter, r: Rect, color: Color32) {
     let st = Stroke::new(1.0, color);
-    let nx = (r.width() / FINE_GRID).round().max(2.0) as i32;
-    let ny = (r.height() / FINE_GRID).round().max(2.0) as i32;
+    let long = r.width().max(r.height()).max(1.0);
+    let n = |side: f32| (FINE_GRID * side / long).round().max(2.0) as i32;
+    let (nx, ny) = (n(r.width()), n(r.height()));
     for i in 1..nx {
         let x = r.left() + r.width() * i as f32 / nx as f32;
         painter.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], st);
@@ -838,7 +869,7 @@ mod tests {
     #[test]
     fn crop_tool_ruler() {
         let mut h = H::new(CropMode::Straighten);
-        let ru = Rect::from_min_max(pos2(canvas().left(), canvas().bottom() - RULER_H), canvas().max);
+        let ru = Rect::from_min_max(canvas().min, pos2(canvas().right(), canvas().top() + RULER_H));
         let a = ru.center();
         h.drag(a, &[a + vec2(-50.0, 7.0)]);
         assert!((h.g.angle - 2.0).abs() < 1e-4, "{}", h.g.angle);

@@ -5,12 +5,13 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_phosphor::regular as ph;
 
 use super::theme;
-use crate::library::Photo;
+use crate::library::{Mark, Photo};
 
 /// What the user did in the strip this frame.
 #[derive(Default)]
 pub struct StripOut {
-    pub clicked: Option<usize>,
+    /// A photo clicked, with the modifiers held.
+    pub clicked: Option<(usize, egui::Modifiers)>,
     pub secondary_clicked: Option<usize>,
 }
 
@@ -22,9 +23,20 @@ struct Anchor {
     cells: f32,
 }
 
-/// Draws the strip in the whole of `ui`. `selected` is outlined; `scroll_to` scrolls it
-/// into view.
-pub fn strip(ui: &mut egui::Ui, id_salt: &str, photos: &[Photo], selected: Option<usize>, vertical: bool, scroll_to: bool) -> StripOut {
+/// Draws the photos `shown` (indices into `photos`) in the whole of `ui`. `current` is
+/// outlined, and so, more faintly, are the others `selected` (by index into `photos`);
+/// `scroll_to` scrolls the current one into view.
+#[allow(clippy::too_many_arguments)]
+pub fn strip(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    photos: &[Photo],
+    shown: &[usize],
+    current: Option<usize>,
+    selected: &[bool],
+    vertical: bool,
+    scroll_to: bool,
+) -> StripOut {
     let mut out = StripOut::default();
     let gap = ui.spacing().item_spacing;
     let (cell, pitch) = if vertical {
@@ -56,32 +68,42 @@ pub fn strip(ui: &mut egui::Ui, id_salt: &str, photos: &[Photo], selected: Optio
     }
     let r = area.show(ui, |ui| {
         let mut body = |ui: &mut egui::Ui| {
-            for (i, p) in photos.iter().enumerate() {
+            for &i in shown {
+                let p = &photos[i];
                 let (rect, resp) = ui.allocate_exact_size(cell, Sense::click());
-                if scroll_to && Some(i) == selected {
+                let sel = selected.get(i).copied().unwrap_or(false);
+                if scroll_to && Some(i) == current {
                     resp.scroll_to_me(Some(egui::Align::Center));
                 }
                 if ui.is_rect_visible(rect) {
                     let painter = ui.painter_at(rect);
-                    painter.rect_filled(rect, 5.0, Color32::from_gray(30));
+                    painter.rect_filled(rect, 5.0, if sel { Color32::from_gray(52) } else { Color32::from_gray(30) });
                     let inner = rect.shrink(4.0);
                     if let Some(t) = &p.thumb {
                         let ts = t.resolution_vec2();
                         let s = (inner.width() / ts.x).min(inner.height() / ts.y);
                         let r = Rect::from_center_size(inner.center(), ts * s);
-                        let tint = if p.rejected { Color32::from_gray(70) } else { Color32::WHITE };
+                        let tint = if p.mark == Mark::Rejected { Color32::from_gray(80) } else { Color32::WHITE };
                         painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
                     } else if p.thumb_failed {
                         painter.text(inner.center(), egui::Align2::CENTER_CENTER, ph::WARNING, egui::FontId::proportional(18.0), theme::TEXT_WEAK);
                     }
-                    if p.rejected {
-                        painter.text(inner.center(), egui::Align2::CENTER_CENTER, ph::PROHIBIT, egui::FontId::proportional(28.0), Color32::from_rgb(225, 70, 55));
+                    // State badge in the corner: green check (done), red cross (rejected).
+                    let badge = match p.mark {
+                        Mark::Done => Some((ph::CHECK, theme::DONE)),
+                        Mark::Rejected => Some((ph::X, theme::REJECTED)),
+                        Mark::Todo => None,
+                    };
+                    if let Some((icon, color)) = badge {
+                        let r = (inner.height() * 0.13).clamp(7.0, 11.0);
+                        let c = inner.right_top() + Vec2::new(-r - 1.0, r + 1.0);
+                        painter.circle_filled(c, r, color);
+                        painter.text(c, egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(r * 1.4), Color32::from_gray(18));
                     }
-                    if p.edited {
-                        painter.circle_filled(rect.right_top() + Vec2::new(-8.0, 8.0), 3.0, theme::ACCENT);
-                    }
-                    if Some(i) == selected {
+                    if Some(i) == current {
                         painter.rect_stroke(rect, 5.0, Stroke::new(2.0, theme::ACCENT), egui::StrokeKind::Inside);
+                    } else if sel {
+                        painter.rect_stroke(rect, 5.0, Stroke::new(1.5, theme::ACCENT_DIM), egui::StrokeKind::Inside);
                     } else if resp.hovered() {
                         painter.rect_stroke(rect, 5.0, Stroke::new(1.0, theme::ACCENT_DIM), egui::StrokeKind::Inside);
                     }
@@ -89,7 +111,7 @@ pub fn strip(ui: &mut egui::Ui, id_salt: &str, photos: &[Photo], selected: Optio
                 super::widgets::mark(ui, &format!("{id_salt}:{}", p.name), rect);
                 let resp = resp.on_hover_text(&p.name);
                 if resp.clicked() {
-                    out.clicked = Some(i);
+                    out.clicked = Some((i, ui.input(|i| i.modifiers)));
                 }
                 if resp.secondary_clicked() {
                     out.secondary_clicked = Some(i);

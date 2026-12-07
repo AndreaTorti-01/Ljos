@@ -193,6 +193,20 @@ impl View {
         self.hist_job = None;
     }
 
+    /// A photo moved (its state changed): its renders stay valid.
+    pub fn rename(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        for l in [&mut self.detail, &mut self.base].into_iter().flatten() {
+            if l.key.path == from {
+                l.key.path = to.to_path_buf();
+            }
+        }
+        if let Some(k) = &mut self.hist_key
+            && k.path == from
+        {
+            k.path = to.to_path_buf();
+        }
+    }
+
     /// 100 % around a frame point (0..1), or the center.
     pub fn set_100(&mut self, at: Option<Vec2>) {
         if let Some(a) = at {
@@ -260,6 +274,10 @@ impl LjosApp {
         {
             let gi = self.settings.masks[..i].iter().filter(|m| m.enabled).count();
             return (1, gi as u32);
+        }
+        let [sh, hi] = self.clip_show;
+        if sh || hi {
+            return (7, sh as u32 | (hi as u32) << 1);
         }
         (0, 0)
     }
@@ -537,6 +555,20 @@ impl LjosApp {
         let ppp = ui.ctx().pixels_per_point();
         let resp = ui.allocate_rect(avail, Sense::click_and_drag());
         ui.painter().rect_filled(avail, 0.0, theme::CANVAS);
+        if self.opening() {
+            // A folder is being read.
+            let sp = Rect::from_center_size(avail.center(), Vec2::splat(28.0));
+            ui.put(sp, egui::Spinner::new().size(28.0).color(theme::ACCENT));
+            ui.painter().text(avail.center() + Vec2::new(0.0, 34.0), egui::Align2::CENTER_CENTER, "Reading the folder", egui::FontId::proportional(13.0), theme::TEXT_WEAK);
+            widgets::mark_text(ui, "canvas:opening", sp, "opening");
+            return;
+        }
+        if self.current.is_none() && !self.photos.is_empty() {
+            // The filter hides every photo.
+            let t = "No photos here. Choose another filter above the filmstrip.";
+            ui.painter().text(avail.center(), egui::Align2::CENTER_CENTER, t, egui::FontId::proportional(14.0), theme::TEXT_WEAK);
+            return;
+        }
         if self.current.is_none() {
             let p = ui.painter();
             if let Some(l) = &self.logo {

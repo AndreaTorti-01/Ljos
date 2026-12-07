@@ -197,7 +197,7 @@ shader.
 ## Persistence
 
 - **Sidecar**: `<raw stem>.xmp2` (`xmp.rs`), so it never collides with Adobe's `.xmp`.
-  An Adobe `.xmp` is only read, as a fallback, when there is no `.xmp2`. Rejects move both.
+  An Adobe `.xmp` is only read, as a fallback, when there is no `.xmp2`. Marks (done, rejected) move both.
   - `crs:` attributes in Lightroom's names (PV2012 tone, WB, Texture/Clarity2012/Dehaze,
     sharpening, NR, ColorGrade*, lens profile, vignette, grain) are written for interop.
   - The full Ljós state goes into `ljos:Settings` as JSON, plus `ljos:FilmProfile`, and

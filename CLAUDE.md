@@ -18,17 +18,22 @@ below as the task needs them.
   RapidRAW is AGPL, so take ideas from it but no code. LightCraft is MIT/Apache.
 - **Accuracy over guesses.** Film and color emulations are either accurate, derived from
   measured or datasheet data, or absent. No eyeballed approximations.
-- **Verify every change.** Use tests and also a visual check in the headless app or the
-  CLI. See [docs/testing.md](docs/testing.md).
+- **Testing is light by default.** Normal verification of a change is: unit, integration
+  and system tests whose output is very short (or, when long, read by a Sonnet or Haiku
+  subagent so it stays out of the main context), then the build and a smoke test: start
+  the app and check that it opens. Nothing more unless the owner asks for thorough
+  testing. Then, and only then, drive the headless app through every feature it touches
+  (see [docs/testing.md](docs/testing.md)).
 - **Subagents.** To keep the main context clean and usage down, use Sonnet at medium
   effort for:
   - web research,
   - repetitive or context-polluting work, such as running UI test scripts and looking at
     many screenshots,
-  - a final review pass.
+  - a final review pass, when the owner asks for one.
 
-  Visual checks of the GUI (driving it, taking and looking at screenshots) always go to
-  a Sonnet medium-effort subagent, never in the main context. The subagent drives the
+  Visual checks of the GUI (driving it, taking and looking at screenshots), when the
+  owner asks for them, always go to a Sonnet medium-effort subagent, never in the main
+  context. The subagent drives the
   app with `tools/ui.sh` and gets the brief in
   [docs/testing.md, "Testing subagent"](docs/testing.md#testing-subagent-the-owner-asked-for-this).
   The main session only reads its report.
@@ -60,7 +65,7 @@ below as the task needs them.
 
 ```bash
 cargo build --release
-cargo test --release                       # unit tests (color, tone, xmp, geometry, film LUT, rejects)
+cargo test --release                       # unit tests (color, tone, xmp, geometry, film LUT, marks)
 target/release/ljos <files or folders>     # GUI
 target/release/ljos render in.NEF out.jpg --long 1600 [--set basic.exposure=0.5 ...]
 target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variants, one decode
@@ -95,8 +100,8 @@ render and about 30 s for a 24 MP export.
 | `src/display_icc.rs` | monitor ICC profile detection (Windows, macOS, Linux) |
 | `src/export.rs` | JPEG / TIFF16 / PNG16 with EXIF (every raw field, GPS too) and ICC, file name templates, atomic writes, size estimate |
 | `src/jpeg.rs` | mozjpeg through its C API (`mozjpeg-sys`): baseline/progressive, 4:2:0/4:4:4, ICC, density |
-| `src/library.rs` | folder scan, thumbnail threads, moving rejects to `Rejected/` |
-| `src/app/` | `mod.rs` (state, library, undo, clipboard, top bar), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, options), `widgets.rs`, `theme.rs` |
+| `src/library.rs` | photo states (to do, done, rejected: the folder, `ljos-done/`, `ljos-rejected/`), background folder scans, thumbnail threads, moves |
+| `src/app/` | `mod.rs` (state, library, rescans, selection, marks, undo, clipboard, top bar), `batch.rs` (presets and paste on many photos, in the background), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, options), `widgets.rs`, `theme.rs` |
 | `build.rs`, `assets/ljos.ico` | Windows: icon embedded in the executable (`winresource`) |
 | `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
 | `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |
@@ -121,12 +126,13 @@ render and about 30 s for a 24 MP export.
 
 ## Invariants (don't break)
 
-- **Never delete user files.** Rejects are *moved* (raw and sidecar) into `Rejected/`.
+- **Never delete user files.** Marking a photo done or rejected *moves* it (raw and
+  sidecars) into `ljos-done/` or `ljos-rejected/` next to it; unmarking moves it back.
   An export never replaces a file unless the user chose Replace in the prompt that lists
   the existing files; otherwise it picks a free name. Either way it writes a temp file
   first, then renames.
 - **Sidecars** (`<stem>.xmp2`; Adobe's `.xmp` is never written):
-  - A reject toggle writes only `xmp:Rating` (−1 means rejected).
+  - A mark writes nothing: the folder is the state. `xmp:Rating` is no longer used.
   - An edit replaces only the `crs:` keys Ljós writes, plus `ljos:*`.
   - A sidecar that can't be read is never replaced, and autosave stops for it.
 - **The editor preview and the export must match.** The display texture goes to egui as

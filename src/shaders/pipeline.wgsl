@@ -875,7 +875,14 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
         let t = (1.0 - y) / max(mx - y, 1e-6);
         o = y + (o - y) * clamp(t, 0.0, 1.0);
     }
-    return vec4<f32>(clamp(o, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    o = clamp(o, vec3<f32>(0.0), vec3<f32>(1.0));
+    // Clipping indicators (the histogram's corners, as in Camera Raw): a channel at
+    // white shows red, a channel at black shows blue. P.counts.w: 1 shadows, 2 highlights.
+    if (ov == 7u) {
+        if ((P.counts.w & 2u) != 0u && max(o.r, max(o.g, o.b)) >= 0.998) { o = vec3<f32>(1.0, 0.0, 0.0); }
+        else if ((P.counts.w & 1u) != 0u && min(o.r, min(o.g, o.b)) <= 0.0004) { o = vec3<f32>(0.0, 0.25, 1.0); }
+    }
+    return vec4<f32>(o, 1.0);
 }
 
 fn encode(v: f32) -> f32 {

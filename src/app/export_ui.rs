@@ -35,17 +35,15 @@ struct Job {
 struct Conflict {
     paths: Vec<PathBuf>,
     targets: Vec<PathBuf>,
-    move_rejected: bool,
     existing: Vec<PathBuf>,
 }
 
-/// An export to start: the photos and their output paths, whether existing files are
-/// replaced, and whether the rejected photos are moved into `Rejected/` first.
+/// An export to start: the photos and their output paths, and whether existing files
+/// are replaced.
 pub struct Request {
     pub paths: Vec<PathBuf>,
     pub targets: Vec<PathBuf>,
     pub replace: bool,
-    pub move_rejected: bool,
 }
 
 /// What the window needs from the app.
@@ -54,11 +52,16 @@ pub struct Current<'a> {
     pub settings: &'a Settings,
     pub src: Option<Arc<Source>>,
     pub film: Option<Arc<FilmLut>>,
-    /// Every photo of the filmstrip.
+    /// Every photo of the library.
     pub photos: &'a [Photo],
-    /// Photos not marked as rejected.
-    pub all: Vec<PathBuf>,
-    /// How many are marked as rejected.
+    /// The ones the filmstrip shows (indices into `photos`).
+    pub shown: Vec<usize>,
+    /// The selected photos, when more than one is.
+    pub selected: Vec<PathBuf>,
+    /// Photos marked done: what a batch export takes.
+    pub done: Vec<PathBuf>,
+    /// How many are to do and rejected (left out of the batch).
+    pub todo: usize,
     pub rejected: usize,
     /// The monitor's transform: the preview is converted to it.
     pub display: Arc<OutputTransform>,
@@ -335,7 +338,7 @@ impl ExportUi {
                 if super::widgets::icon_button(ui, ph::X, "Close").clicked() {
                     self.close();
                 }
-                if cur.photos.len() > 1 {
+                if cur.shown.len() > 1 {
                     let (icon, tip) = if strip_left { (ph::ROWS, "Filmstrip at the bottom") } else { (ph::COLUMNS, "Filmstrip on the left") };
                     if super::widgets::icon_button(ui, icon, tip).clicked() {
                         prefs.export_strip_left = Some(!strip_left);
@@ -367,7 +370,7 @@ impl ExportUi {
 
         // Filmstrip and preview.
         let mut canvas = left;
-        if cur.photos.len() > 1 {
+        if cur.shown.len() > 1 {
             let strip_rect = if strip_left {
                 // The main window's size, within a share of the window that leaves the
                 // preview most of the room.
@@ -384,10 +387,11 @@ impl ExportUi {
             let out = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(strip_rect), |ui| {
                     super::widgets::mark(ui, "export:filmstrip", strip_rect);
-                    strip::strip(ui, "export strip", cur.photos, selected, strip_left, scroll)
+                    let sel: Vec<bool> = (0..cur.photos.len()).map(|i| Some(i) == selected).collect();
+                    strip::strip(ui, "export strip", cur.photos, &cur.shown, selected, &sel, strip_left, scroll)
                 })
                 .inner;
-            if let Some(i) = out.clicked {
+            if let Some((i, _)) = out.clicked {
                 let p = cur.photos[i].path.clone();
                 if Some(&p) != cur.path.as_ref() {
                     let s = xmp::read(&p).ok().flatten().unwrap_or_default();
@@ -405,7 +409,7 @@ impl ExportUi {
         // Controls.
         let e = &mut prefs.export;
         let mut changed = false;
-        let mut want: Option<(Vec<PathBuf>, bool)> = None;
+        let mut want: Option<Vec<PathBuf>> = None;
         let used = ui
             .scope_builder(egui::UiBuilder::new().max_rect(controls).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                 egui::ScrollArea::vertical().id_salt("export controls").auto_shrink([false, false]).show(ui, |ui| {
@@ -427,13 +431,13 @@ impl ExportUi {
         if changed {
             self.conflict = None;
         }
-        if let Some((paths, move_rejected)) = want {
+        if let Some(paths) = want {
             let targets = export::plan_paths(&paths, e);
             let existing: Vec<PathBuf> = targets.iter().filter(|p| p.exists()).cloned().collect();
             if existing.is_empty() {
-                self.request = Some(Request { paths, targets, replace: false, move_rejected });
+                self.request = Some(Request { paths, targets, replace: false });
             } else {
-                self.conflict = Some(Conflict { paths, targets, move_rejected, existing });
+                self.conflict = Some(Conflict { paths, targets, existing });
             }
         }
 
@@ -626,7 +630,7 @@ impl ExportUi {
             // An example: the previewed photo as the first of the batch.
             if let Some(p) = sample {
                 ui.label("");
-                let n = cur.all.len().max(1);
+                let n = cur.done.len().max(1);
                 let stem = export::file_name(&e.name, p, meta.as_ref().and_then(|m| m.date_time.as_deref()), 1, n);
                 let r = ui.label(RichText::new(format!("{stem}.{}", e.format.extension())).color(theme::TEXT_WEAK).size(11.5));
                 super::widgets::mark_text(ui, "name:example", r.rect, &format!("{stem}.{}", e.format.extension()));
@@ -680,9 +684,8 @@ impl ExportUi {
         });
     }
 
-    /// Export buttons, the replace prompt and the progress. Returns the photos to export
-    /// and whether the rejected ones move.
-    fn actions(&mut self, ui: &mut egui::Ui, e: &ExportOptions, cur: &Current<'_>, sample: Option<&PathBuf>) -> Option<(Vec<PathBuf>, bool)> {
+    /// Export buttons, the replace prompt and the progress. Returns the photos to export.
+    fn actions(&mut self, ui: &mut egui::Ui, e: &ExportOptions, cur: &Current<'_>, sample: Option<&PathBuf>) -> Option<Vec<PathBuf>> {
         let busy = self.job.is_some();
         if let Some(c) = &self.conflict {
             let n = c.existing.len();
@@ -705,55 +708,48 @@ impl ExportUi {
             });
             if let Some(replace) = choice {
                 let c = self.conflict.take().unwrap();
-                self.request = Some(Request { paths: c.paths, targets: c.targets, replace, move_rejected: c.move_rejected });
+                self.request = Some(Request { paths: c.paths, targets: c.targets, replace });
             }
             return None;
         }
         let _ = e;
         let mut want = None;
-        let n = cur.all.len();
-        ui.horizontal(|ui| {
+        let n = cur.done.len();
+        let k = cur.selected.len();
+        ui.horizontal_wrapped(|ui| {
             let r = ui.add_enabled(!busy && sample.is_some(), egui::Button::new(format!("{}  This photo", ph::IMAGE))).on_hover_text("The photo in the preview");
             super::widgets::mark(ui, "button:This photo", r.rect);
             if r.clicked()
                 && let Some(p) = sample
             {
-                want = Some((vec![p.clone()], false));
+                want = Some(vec![p.clone()]);
             }
-            if n > 1 {
-                let tip = if cur.rejected > 0 { "Every photo not marked as rejected" } else { "Every photo in the filmstrip" };
-                let r = ui.add_enabled(!busy, egui::Button::new(format!("{}  All {n}", ph::IMAGES))).on_hover_text(tip);
-                super::widgets::mark(ui, "button:All", r.rect);
+            if k > 1 {
+                let r = ui.add_enabled(!busy, egui::Button::new(format!("{}  {k} selected", ph::SELECTION_ALL))).on_hover_text("The photos selected in the filmstrip");
+                super::widgets::mark(ui, "button:Selected", r.rect);
                 if r.clicked() {
-                    want = Some((cur.all.clone(), false));
+                    want = Some(cur.selected.clone());
                 }
+            }
+            let b = egui::Button::new(RichText::new(format!("{}  {n} done", ph::CHECK)).color(Color32::from_rgb(30, 22, 12))).fill(theme::ACCENT).corner_radius(6);
+            let r = ui.add_enabled(!busy && n > 0, b).on_hover_text("Every photo marked done");
+            super::widgets::mark(ui, "button:Done", r.rect);
+            if r.clicked() {
+                want = Some(cur.done.clone());
             }
         });
-        // Export the keepers and move the rejected photos out of the folder, in one go.
-        if cur.rejected > 0 && n > 0 {
-            ui.add_space(10.0);
-            egui::Frame::new().fill(Color32::from_white_alpha(8)).corner_radius(8).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                let plural = |k: usize| if k == 1 { "photo" } else { "photos" };
-                let line = |ui: &mut egui::Ui, icon: &str, count: String, what: &str| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(icon).size(15.0).color(theme::ACCENT));
-                        ui.label(RichText::new(count).color(theme::TEXT).strong());
-                        ui.label(RichText::new(what).color(theme::TEXT_WEAK));
-                    });
-                };
-                line(ui, ph::EXPORT, format!("{n} {}", plural(n)), "exported");
-                let r = cur.rejected;
-                line(ui, ph::TRAY_ARROW_DOWN, format!("{r} rejected"), "moved into the Rejected folder");
-                ui.label(RichText::new("Nothing is deleted. Sidecars move with their photos.").size(11.0).color(theme::TEXT_WEAK));
-                ui.add_space(4.0);
-                let b = egui::Button::new(RichText::new("Export and move").color(Color32::from_rgb(30, 22, 12))).fill(theme::ACCENT).corner_radius(6);
-                let r = ui.add_enabled(!busy, b);
-                super::widgets::mark(ui, "button:Export and move", r.rect);
-                if r.clicked() {
-                    want = Some((cur.all.clone(), true));
-                }
-            });
+        // What the batch leaves out.
+        ui.add_space(4.0);
+        let mut note = "Only photos marked done are exported together.".to_string();
+        let plural = |k: usize| if k == 1 { "photo" } else { "photos" };
+        match (cur.todo, cur.rejected) {
+            (0, 0) => {}
+            (t, 0) => note.push_str(&format!(" {t} {} still to do.", plural(t))),
+            (0, r) => note.push_str(&format!(" {r} rejected.")),
+            (t, r) => note.push_str(&format!(" {t} {} still to do, {r} rejected.", plural(t))),
         }
+        let r = ui.add(egui::Label::new(RichText::new(&note).size(11.0).color(theme::TEXT_WEAK)).wrap());
+        super::widgets::mark_text(ui, "export:note", r.rect, &note);
         if let Some(j) = &self.job {
             ui.add_space(8.0);
             let d = j.done.load(Ordering::Relaxed);

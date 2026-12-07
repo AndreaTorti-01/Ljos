@@ -421,7 +421,8 @@ pub struct RenderOpts {
     pub target: Target,
     pub output: std::sync::Arc<OutputTransform>,
     /// 0 none, 1 mask, 2 hsl point, 3 highlight clipping, 4 shadow clipping,
-    /// 5 luminance (sharpening), 6 sharpening edge mask.
+    /// 5 luminance (sharpening), 6 sharpening edge mask, 7 clipping indicators (index:
+    /// 1 shadows, 2 highlights, 3 both).
     pub overlay: (u32, u32),
     pub film: Option<std::sync::Arc<crate::film::FilmLut>>,
 }

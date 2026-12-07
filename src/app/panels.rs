@@ -115,7 +115,7 @@ fn film_lock(app: &mut LjosApp, ui: &mut egui::Ui) {
 }
 
 fn histogram(app: &mut LjosApp, ui: &mut egui::Ui) {
-    widgets::histogram(ui, app.view.hist.as_deref(), 86.0);
+    widgets::histogram(ui, app.view.hist.as_deref(), 86.0, &mut app.clip_show);
     let Some(src) = app.source() else { return };
     let m = &src.meta;
     let mut parts = Vec::new();
@@ -153,7 +153,10 @@ fn presets(app: &mut LjosApp, ui: &mut egui::Ui) {
             let text = RichText::new(format!("{icon} {label}")).size(12.5);
             let b = ui.add(egui::Button::selectable(on, text)).on_hover_text(tip);
             widgets::mark_text(ui, &format!("preset:{label}"), b.rect, if on { "selected" } else { "" });
-            if b.clicked() {
+            if b.clicked() && app.targets().len() > 1 {
+                // Several photos selected: all of them, once confirmed.
+                app.ask_batch(p, false);
+            } else if b.clicked() {
                 app.settings = crate::presets::apply(p, src.as_deref(), &app.settings);
                 app.preset_applied = true;
                 app.selected_hsl = None;

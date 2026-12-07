@@ -464,9 +464,11 @@ pub fn needs_date(template: &str) -> bool {
     template.contains("{date}") || template.contains("{time}")
 }
 
-/// The output folder for a raw file.
+/// The output folder for a raw file: the chosen one, or the library folder of the raw
+/// (a photo marked done or rejected exports next to the others, not into its state
+/// subfolder).
 pub fn out_dir(raw: &Path, o: &ExportOptions) -> PathBuf {
-    if o.folder.as_os_str().is_empty() { raw.parent().map(Path::to_path_buf).unwrap_or_default() } else { o.folder.clone() }
+    if o.folder.as_os_str().is_empty() { crate::library::root_of(raw) } else { o.folder.clone() }
 }
 
 /// The output paths of a batch, in order, before any "keep both" renaming. Two photos
