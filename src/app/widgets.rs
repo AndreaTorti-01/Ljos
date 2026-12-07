@@ -433,8 +433,8 @@ pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32, cli
 }
 
 /// The clipping toggles in the histogram's top corners: lit in the colors of the
-/// channels at 0 or 255. When on, the corner gets the overlay's color, with a bar down
-/// that side and its name at the bottom, drawn over the curves.
+/// channels at 0 or 255. When on, that half of the histogram's border lights up in the
+/// overlay's color (left: shadows, blue; right: highlights, red).
 fn clip_toggles(ui: &mut egui::Ui, p: &egui::Painter, rect: Rect, hist: Option<&[u32; 1024]>, clip: &mut [bool; 2]) {
     for (side, bin) in [(0usize, 0usize), (1, 255)] {
         let lit = |c: usize| hist.is_some_and(|h| h[c * 256 + bin] > 0);
@@ -458,16 +458,7 @@ Lit when a channel is clipped; its color says which.")
         // The overlay's colors (pipeline.wgsl, overlay 7), a little lighter.
         let color = if side == 0 { Color32::from_rgb(40, 110, 255) } else { Color32::from_rgb(240, 50, 40) };
         if on {
-            p.rect_filled(hit.expand(1.0), 4.0, color);
-            let x = if side == 0 { rect.left() + 1.5 } else { rect.right() - 1.5 };
-            p.line_segment([Pos2::new(x, hit.bottom() + 3.0), Pos2::new(x, rect.bottom() - 6.0)], Stroke::new(3.0, color));
-            let name = if side == 0 { "Shadows" } else { "Highlights" };
-            let galley = p.layout_no_wrap(name.to_owned(), FontId::proportional(10.5), Color32::WHITE);
-            let at = if side == 0 { Pos2::new(rect.left() + 7.0, rect.bottom() - 4.0 - galley.size().y) } else { Pos2::new(rect.right() - 7.0 - galley.size().x, rect.bottom() - 4.0 - galley.size().y) };
-            let bg = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(4.0, 1.5));
-            p.rect_filled(bg, 3.0, color);
-            p.galley(at, galley, Color32::WHITE);
-            mark_text(ui, &format!("clip:{what}s:label"), bg, name);
+            half_border(p, rect, 6.0, side, color);
         }
         let fill = if r || g || b {
             Color32::from_rgb(if r { 235 } else { 40 }, if g { 235 } else { 40 }, if b { 235 } else { 40 })
@@ -478,6 +469,63 @@ Lit when a channel is clipped; its color says which.")
         let stroke = if on { Stroke::new(1.5, Color32::WHITE) } else if resp.hovered() { Stroke::new(1.0, Color32::from_white_alpha(180)) } else { Stroke::NONE };
         p.add(Shape::convex_polygon(tri, fill, stroke));
     }
+}
+
+/// Half of a rounded rectangle's outline (`side` 0: left, 1: right), inside it, in
+/// `color` with a soft inner glow. It is brightest along the side and fades out toward
+/// the top and bottom centers, so with both halves lit they meet as one frame.
+fn half_border(p: &egui::Painter, rect: Rect, radius: f32, side: usize, color: Color32) {
+    use std::f32::consts::FRAC_PI_2;
+    let r = rect.shrink(1.25);
+    let rad = (radius - 1.25).max(0.0);
+    let (cx, x0) = (r.center().x, r.left());
+    let mut pts: Vec<Pos2> = Vec::new();
+    let n = 24;
+    // Left half, from the top center around to the bottom center.
+    for i in 0..n {
+        pts.push(Pos2::new(cx + (x0 + rad - cx) * i as f32 / n as f32, r.top()));
+    }
+    for i in 0..=8 {
+        let a = -FRAC_PI_2 - FRAC_PI_2 * i as f32 / 8.0;
+        pts.push(Pos2::new(x0 + rad + rad * a.cos(), r.top() + rad + rad * a.sin()));
+    }
+    for i in 0..=8 {
+        let a = 2.0 * FRAC_PI_2 - FRAC_PI_2 * i as f32 / 8.0;
+        pts.push(Pos2::new(x0 + rad + rad * a.cos(), r.bottom() - rad + rad * a.sin()));
+    }
+    for i in 1..=n {
+        pts.push(Pos2::new(x0 + rad + (cx - x0 - rad) * i as f32 / n as f32, r.bottom()));
+    }
+    if side == 1 {
+        for q in &mut pts {
+            q.x = 2.0 * cx - q.x;
+        }
+    }
+    let fade = |q: Pos2| {
+        let d = ((q.x - cx).abs() / (cx - x0).max(1.0)).clamp(0.0, 1.0);
+        let t = ((d - 0.15) / 0.7).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    // A strip along the path; each point is offset along its own normal (no seams).
+    let strip = |width: f32, alpha: f32| {
+        let mut mesh = Mesh::default();
+        for i in 0..pts.len() {
+            let (a, b) = (pts[i.saturating_sub(1)], pts[(i + 1).min(pts.len() - 1)]);
+            let t = (b - a).normalized();
+            let nrm = Vec2::new(-t.y, t.x) * (width / 2.0);
+            let c = color.gamma_multiply(alpha * fade(pts[i]));
+            mesh.colored_vertex(pts[i] - nrm, c);
+            mesh.colored_vertex(pts[i] + nrm, c);
+            if i > 0 {
+                let k = (2 * i) as u32;
+                mesh.add_triangle(k - 2, k - 1, k);
+                mesh.add_triangle(k - 1, k + 1, k);
+            }
+        }
+        p.add(Shape::mesh(mesh));
+    };
+    strip(6.0, 0.22);
+    strip(1.5, 1.0);
 }
 
 /// The histogram's channel areas and luminance line.
