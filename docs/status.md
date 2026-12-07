@@ -348,6 +348,10 @@ Requested by the owner (requirements.md, fifth session):
   (`CropTool::hides_cursor`); sliders hide it too but read raw mouse motion.
 - **Selection count** above the filmstrip only shows with more than one photo
   selected.
+- **Clipping display** (histogram corners): when on, the corner takes the overlay's
+  color (blue for shadows, red for highlights), a bar of that color runs down that side
+  of the histogram, and "Shadows" or "Highlights" is written at its bottom, over the
+  curves. Before, only a thin white outline (the same as hover) showed it.
 - **Testing:** unit tests (crop tool: a drag outside the box changes nothing; geometry
   marks), and a headless smoke run: the four example lines appear, dragging one end
   saves only that guide, the filmstrip starts on the left. No screenshots were looked

@@ -247,3 +247,6 @@ The owner asked for these (several were first-session proposals):
 - **Reframe marks:** a crop-and-turn badge on the thumbnails of photos with a crop,
   straighten or perspective, and a faint mark on each of those tools in the top bar
   when the open photo uses it.
+- **Geometry reset** in the top bar also clears the perspective.
+- **Selection count** only when more than one photo is selected.
+- **Clipping display:** clearly visible when the histogram's clipping views are on.

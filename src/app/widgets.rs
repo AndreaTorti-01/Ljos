@@ -426,6 +426,16 @@ pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32, cli
         let x = rect.left() + rect.width() * k as f32 / 4.0;
         p.line_segment([Pos2::new(x, rect.top() + 3.0), Pos2::new(x, rect.bottom() - 3.0)], Stroke::new(1.0, Color32::from_white_alpha(10)));
     }
+    if let Some(h) = hist {
+        histogram_curves(&p, rect, h);
+    }
+    clip_toggles(ui, &p, rect, hist, clip);
+}
+
+/// The clipping toggles in the histogram's top corners: lit in the colors of the
+/// channels at 0 or 255. When on, the corner gets the overlay's color, with a bar down
+/// that side and its name at the bottom, drawn over the curves.
+fn clip_toggles(ui: &mut egui::Ui, p: &egui::Painter, rect: Rect, hist: Option<&[u32; 1024]>, clip: &mut [bool; 2]) {
     for (side, bin) in [(0usize, 0usize), (1, 255)] {
         let lit = |c: usize| hist.is_some_and(|h| h[c * 256 + bin] > 0);
         let (r, g, b) = (lit(0), lit(1), lit(2));
@@ -433,13 +443,31 @@ pub fn histogram(ui: &mut egui::Ui, hist: Option<&[u32; 1024]>, height: f32, cli
         let (corner, dx) = if side == 0 { (rect.left_top() + Vec2::new(4.0, 4.0), s) } else { (rect.right_top() + Vec2::new(-4.0, 4.0), -s) };
         let hit = Rect::from_two_pos(corner - Vec2::new(dx.signum() * 3.0, 3.0), corner + Vec2::new(dx + dx.signum() * 3.0, s + 3.0));
         let what = if side == 0 { "shadow" } else { "highlight" };
-        let resp = ui.interact(hit, ui.scope_id().with(("clip", side)), Sense::click()).on_hover_text(format!(
-            "Show {what} clipping on the photo (J: both)
-Lit when a channel is clipped; its color says which",
-        ));
-        mark_text(ui, &format!("clip:{what}s"), hit, if clip[side] { "on" } else { "off" });
+        let on = clip[side];
+        let resp = ui.interact(hit, ui.scope_id().with(("clip", side)), Sense::click()).on_hover_text(if on {
+            format!("Showing {what} clipping on the photo. Click to hide it (J: both).")
+        } else {
+            format!("Show {what} clipping on the photo (J: both).
+Lit when a channel is clipped; its color says which.")
+        });
+        mark_text(ui, &format!("clip:{what}s"), hit, if on { "on" } else { "off" });
         if resp.clicked() {
             clip[side] = !clip[side];
+        }
+        let on = clip[side];
+        // The overlay's colors (pipeline.wgsl, overlay 7), a little lighter.
+        let color = if side == 0 { Color32::from_rgb(40, 110, 255) } else { Color32::from_rgb(240, 50, 40) };
+        if on {
+            p.rect_filled(hit.expand(1.0), 4.0, color);
+            let x = if side == 0 { rect.left() + 1.5 } else { rect.right() - 1.5 };
+            p.line_segment([Pos2::new(x, hit.bottom() + 3.0), Pos2::new(x, rect.bottom() - 6.0)], Stroke::new(3.0, color));
+            let name = if side == 0 { "Shadows" } else { "Highlights" };
+            let galley = p.layout_no_wrap(name.to_owned(), FontId::proportional(10.5), Color32::WHITE);
+            let at = if side == 0 { Pos2::new(rect.left() + 7.0, rect.bottom() - 4.0 - galley.size().y) } else { Pos2::new(rect.right() - 7.0 - galley.size().x, rect.bottom() - 4.0 - galley.size().y) };
+            let bg = Rect::from_min_size(at, galley.size()).expand2(Vec2::new(4.0, 1.5));
+            p.rect_filled(bg, 3.0, color);
+            p.galley(at, galley, Color32::WHITE);
+            mark_text(ui, &format!("clip:{what}s:label"), bg, name);
         }
         let fill = if r || g || b {
             Color32::from_rgb(if r { 235 } else { 40 }, if g { 235 } else { 40 }, if b { 235 } else { 40 })
@@ -447,10 +475,13 @@ Lit when a channel is clipped; its color says which",
             Color32::from_gray(60)
         };
         let tri = vec![corner, corner + Vec2::new(dx, 0.0), corner + Vec2::new(0.0, s)];
-        let stroke = if clip[side] || resp.hovered() { Stroke::new(1.5, Color32::WHITE) } else { Stroke::NONE };
+        let stroke = if on { Stroke::new(1.5, Color32::WHITE) } else if resp.hovered() { Stroke::new(1.0, Color32::from_white_alpha(180)) } else { Stroke::NONE };
         p.add(Shape::convex_polygon(tri, fill, stroke));
     }
-    let Some(h) = hist else { return };
+}
+
+/// The histogram's channel areas and luminance line.
+fn histogram_curves(p: &egui::Painter, rect: Rect, h: &[u32; 1024]) {
     // Gaussian smoothing over bins (σ = 1.2 bins), then a robust scale.
     let smooth = |c: usize| -> Vec<f32> {
         let src = &h[c * 256..(c + 1) * 256];
