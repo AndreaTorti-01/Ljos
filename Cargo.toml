@@ -1,9 +1,37 @@
 [package]
 name = "ljos"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Ljós: a lean, GPU-accelerated raw photo editor"
+homepage = "https://github.com/AndreaTorti-01/Ljos"
+authors = ["Andrea Torti"]
+
+# Installers (cargo-packager): NSIS on Windows, .app on macOS (signed ad hoc and put in
+# a .dmg by .github/workflows/release.yml), .deb and AppImage on Linux.
+[package.metadata.packager]
+product-name = "Ljós"
+identifier = "io.github.andreatorti01.ljos"
+publisher = "Andrea Torti"
+category = "Photography"
+before-packaging-command = "cargo build --release"
+out-dir = "target/packager"
+binaries-dir = "target/release"
+binaries = [{ path = "ljos", main = true }]
+icons = ["assets/icons/*.png", "assets/icons/ljos.icns", "assets/ljos.ico"]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+
+[package.metadata.packager.deb]
+package-name = "ljos"
+depends = ["libvulkan1", "libxkbcommon0", "libxkbcommon-x11-0"]
+
+[package.metadata.packager.appimage]
+excluded-libraries = ["libvulkan.so.1", "libGL.so.1", "libEGL.so.1"]
 
 [dependencies]
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }

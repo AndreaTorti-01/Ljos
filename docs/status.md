@@ -595,10 +595,14 @@ Requested by the owner (requirements.md, fifth session):
     `.xmp` starts from its edits and rating (the `.xmp` itself is never written).
   - Auto white balance: near-neutral pixel average, tint within ±15 of the camera's
     (plain grey world turned foliage scenes magenta).
-- **Releases**: the Release workflow (`.github/workflows/release.yml`, run by hand with a
-  version) builds Windows x86_64 (bare `.exe`), Linux x86_64 and macOS arm64 (`.zip`,
-  which keeps the executable bit) and publishes them under that tag. With "replace" it
-  deletes a release of the same tag first and moves the tag. 1.0.0 is the first.
+- **Releases**: pushing a version tag that matches `Cargo.toml` (or running the Release
+  workflow by hand with a version) builds unsigned installers with cargo-packager (config
+  in `Cargo.toml`, `[package.metadata.packager]`): a per-user NSIS setup for Windows x64
+  (no administrator rights), an ad hoc signed `.app` in a `.dmg` for macOS arm64, and a
+  `.deb` and an AppImage for Linux x86_64. The release notes say how to get past each
+  system's first-launch warning. With "replace" it deletes a release of the same tag
+  first and moves the tag. The installer icons in `assets/icons/` are `assets/logo.svg`
+  rendered at 1024 px and scaled down.
 - **README** is only the name and the website link; the website is the project's page.
   Third-party credits are in `NOTICE.md`.
 

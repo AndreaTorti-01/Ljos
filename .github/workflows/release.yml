@@ -1,10 +1,16 @@
 name: Release
 
+# Pushing a version tag (for example 1.0.1) builds the installers and publishes them
+# under that tag. Running it by hand does the same for the version given, tagging the
+# commit it runs on. The tag must match the version in Cargo.toml.
 on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+*"
   workflow_dispatch:
     inputs:
       version:
-        description: Release tag (for example 1.0.0)
+        description: Release tag (for example 1.0.1)
         required: true
       prerelease:
         description: Mark as a pre-release
@@ -22,6 +28,10 @@ concurrency:
   group: release
   cancel-in-progress: false
 
+env:
+  VERSION: ${{ inputs.version || github.ref_name }}
+  PACKAGER_VERSION: 0.11.8
+
 jobs:
   build:
     name: Build (${{ matrix.name }})
@@ -30,15 +40,30 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: windows-x86_64
+          - name: windows-x64
             os: windows-latest
+            formats: nsis
           - name: linux-x86_64
             os: ubuntu-22.04
+            formats: deb,appimage
           - name: macos-arm64
             os: macos-latest
+            formats: app
+    env:
+      # linuxdeploy is itself an AppImage: run it without FUSE.
+      APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
+
+      - name: Check that the tag matches Cargo.toml
+        shell: bash
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$crate" != "$VERSION" ]; then
+            echo "::error::Tag $VERSION does not match Cargo.toml version $crate"
+            exit 1
+          fi
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -58,52 +83,77 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install nasm
 
-      - name: Build
-        run: cargo build --release
+      - name: Install cargo-packager
+        shell: bash
+        run: cargo install cargo-packager --locked --version "$PACKAGER_VERSION"
 
-      - name: Package
+      - name: Build the installers
+        run: cargo packager --release --formats ${{ matrix.formats }} -v
+
+      # Apple Silicon runs only signed code: sign the bundle ad hoc (no Apple account),
+      # then put it in a disk image next to a link to Applications.
+      - name: Sign the app and build the disk image (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d target/packager/*.app)
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          mkdir dmg
+          cp -R "$app" dmg/
+          ln -s /Applications dmg/Applications
+          hdiutil create -volname "Ljós" -srcfolder dmg -fs HFS+ -format UDZO -ov target/packager/ljos.dmg
+
+      - name: Name the installers
         shell: bash
         run: |
-          base="ljos-${{ inputs.version }}-${{ matrix.name }}"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            cp target/release/ljos.exe "$base.exe"
-            echo "ASSET=$base.exe" >> "$GITHUB_ENV"
-          else
-            # zip keeps the executable bit for unzip and the macOS Archive Utility
-            cp target/release/ljos ljos
-            chmod +x ljos
-            zip -X "$base.zip" ljos
-            echo "ASSET=$base.zip" >> "$GITHUB_ENV"
-          fi
+          mkdir dist
+          cd target/packager
+          ls -la
+          base="ljos-$VERSION"
+          case "${{ matrix.name }}" in
+            windows-*) mv -- *-setup.exe "../../dist/$base-windows-x64-setup.exe" ;;
+            macos-*)   mv -- *.dmg "../../dist/$base-macos-arm64.dmg" ;;
+            linux-*)   mv -- *.AppImage "../../dist/$base-linux-x86_64.AppImage"
+                       mv -- *.deb "../../dist/$base-linux-amd64.deb" ;;
+          esac
+          ls -la ../../dist
 
-      - name: Upload the package
+      - name: Upload the installers
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: ${{ env.ASSET }}
+          path: dist/*
 
   release:
     name: Publish the release
     needs: build
     runs-on: ubuntu-latest
     steps:
-      - name: Download the packages
+      - name: Download the installers
         uses: actions/download-artifact@v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Create the release and its tag
+      - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
         run: |
-          if [ "${{ inputs.replace }}" = "true" ] && gh release view "${{ inputs.version }}" --repo "${{ github.repository }}" > /dev/null 2>&1; then
-            gh release delete "${{ inputs.version }}" --repo "${{ github.repository }}" --cleanup-tag --yes
+          if [ "${{ inputs.replace }}" = "true" ] && gh release view "$VERSION" --repo "$REPO" > /dev/null 2>&1; then
+            gh release delete "$VERSION" --repo "$REPO" --cleanup-tag --yes
           fi
           flags=""
           if [ "${{ inputs.prerelease }}" = "true" ]; then flags="--prerelease"; fi
-          gh release create "${{ inputs.version }}" dist/* \
-            --repo "${{ github.repository }}" \
+          gh release create "$VERSION" dist/* \
+            --repo "$REPO" \
             --target "${{ github.sha }}" \
-            --title "Ljós ${{ inputs.version }}" \
-            --generate-notes $flags
+            --title "Ljós $VERSION" \
+            --notes-file - \
+            --generate-notes $flags <<'EOF'
+          The installers aren't signed, so each system warns you once:
+
+          - Windows: at "Windows protected your PC", choose More info, then Run anyway. Ljós installs for your user only and asks for no administrator rights.
+          - macOS on Apple Silicon: open the disk image and drag Ljós to Applications. macOS blocks the first launch. Open System Settings, then Privacy & Security, and choose Open Anyway. Or run `xattr -dr com.apple.quarantine /Applications/Ljós.app` once.
+          - Linux: install the `.deb` on Debian or Ubuntu, or run `chmod +x` on the AppImage and start it.
+          EOF

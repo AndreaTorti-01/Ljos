@@ -72,6 +72,7 @@ target/release/ljos render in.NEF out.jpg --long 1600 [--set basic.exposure=0.5 
 target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variants, one decode
 target/release/ljos render in.NEF out.jpg --preset auto      # Auto as the button does it
 target/release/ljos settings               # default settings JSON (paths for --set)
+cargo packager --release --formats nsis    # installer (cargo install cargo-packager); a version tag makes all of them in CI
 tools/fetch_samples.sh /some/dir [hard]    # sample raws (D3200, Z6, D750 lossless, 450D); hard: 14 scenes for Auto
 tools/ui.sh start -d 97 <files>            # headless GUI driver: click/drag/shot by widget name (docs/testing.md)
 LJOS_TILE=700 target/release/ljos render ...   # force small tiles (seam check)
@@ -106,7 +107,7 @@ render and about 30 s for a 24 MP export.
 | `src/library.rs` | photo states (to do, done, rejected: the folder, `ljos-done/`, `ljos-rejected/`), background folder scans, thumbnail threads, moves |
 | `src/app/` | `mod.rs` (state, library, rescans, selection, marks, undo, clipboard, top bar), `batch.rs` (presets and paste on many photos, in the background), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, presets and options), `widgets.rs` (sliders, icon buttons, segmented controls), `theme.rs` |
 | `build.rs`, `assets/ljos.ico` | Windows: icon embedded in the executable (`winresource`) |
-| `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
+| `assets/` | logo (from `tools/gen_logo.py`), installer icons (`icons/`), fonts (Manrope, Marcellus; OFL) |
 | `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |
 | `tools/` | LUT generator, lensfun update, calibration scripts, headless UI helpers |
 
