@@ -10,6 +10,7 @@ use exif::{Field, In, Tag, Value};
 use crate::color::{OutputSpace, OutputTransform};
 use crate::gpu::Gpu;
 use crate::lens::LensCorrection;
+pub use crate::lossless::TiffCompression;
 use crate::raw::PhotoMeta;
 use crate::render::{Quality, RenderOpts, Renderer, Source, Target};
 use crate::settings::Settings;
@@ -38,9 +39,105 @@ pub const PPI: u16 = 300;
 /// The default file name: the raw's name.
 pub const NAME_DEFAULT: &str = "{name}";
 
+/// What an export is for. Each preset but Custom fixes the options it doesn't offer,
+/// the size included (full size); Custom offers them all.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Preset {
+    #[default]
+    Digital,
+    Print,
+    Editing,
+    Custom,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 4] = [Self::Digital, Self::Print, Self::Editing, Self::Custom];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Digital => "Digital",
+            Self::Print => "Print",
+            Self::Editing => "Editing",
+            Self::Custom => "Custom",
+        }
+    }
+
+    /// Preferences saved before presets existed keep their options.
+    fn legacy() -> Self {
+        Self::Custom
+    }
+
+    /// The formats it offers; the first is its default.
+    pub fn formats(self) -> &'static [Format] {
+        match self {
+            Self::Digital => &[Format::Jpeg],
+            Self::Print => &[Format::Tiff16, Format::Jpeg],
+            Self::Editing => &[Format::Tiff16],
+            Self::Custom => &[Format::Jpeg, Format::Tiff16, Format::Png16],
+        }
+    }
+
+    /// The color spaces it offers for `format`; the first is its default.
+    pub fn spaces(self, format: Format) -> &'static [OutputSpace] {
+        match self {
+            Self::Digital => &[OutputSpace::Srgb],
+            Self::Print => &[OutputSpace::AdobeRgb, OutputSpace::Srgb],
+            Self::Editing => &[OutputSpace::ProPhoto],
+            // 8-bit JPEG has too few levels for ProPhoto's wide gamut: it bands.
+            Self::Custom if format == Format::Jpeg => &[OutputSpace::Srgb, OutputSpace::DisplayP3, OutputSpace::AdobeRgb],
+            Self::Custom => &OutputSpace::ALL,
+        }
+    }
+
+    /// Its recommended encoding for `format`, in its default color space.
+    fn encoding(self, format: Format) -> ExportOptions {
+        let d = ExportOptions { preset: self, format, space: self.spaces(format)[0], ..Default::default() };
+        match (self, format) {
+            // A lab's JPEG: the most quality JPEG holds.
+            (Self::Print, Format::Jpeg) => ExportOptions { quality: 100, full_chroma: true, ..d },
+            _ => d,
+        }
+    }
+
+    /// Puts back the options the preset fixes and keeps the choices it offers.
+    pub fn apply(self, o: &mut ExportOptions) {
+        o.preset = self;
+        if !self.formats().contains(&o.format) {
+            o.format = self.formats()[0];
+        }
+        let spaces = self.spaces(o.format);
+        let space = if spaces.contains(&o.space) { o.space } else { spaces[0] };
+        if self != Self::Custom {
+            let d = self.encoding(o.format);
+            (o.quality, o.full_chroma, o.progressive, o.tiff_compression) = (d.quality, d.full_chroma, d.progressive, d.tiff_compression);
+            o.long_edge = 0;
+        }
+        o.space = space;
+    }
+
+    /// Switches to this preset, in its default format and color space, at full size.
+    /// Custom starts from Digital's options.
+    pub fn choose(self, o: &mut ExportOptions) {
+        let base = if self == Self::Custom { Self::Digital } else { self };
+        let d = base.encoding(base.formats()[0]);
+        (o.format, o.space, o.quality, o.full_chroma, o.progressive, o.tiff_compression) = (d.format, d.space, d.quality, d.full_chroma, d.progressive, d.tiff_compression);
+        o.long_edge = 0;
+        self.apply(o);
+    }
+
+    /// The recommended options in this preset and `o`'s format: full size, next to the
+    /// raw, under the raw's name.
+    pub fn recommended(self, o: &ExportOptions) -> ExportOptions {
+        let format = if self.formats().contains(&o.format) { o.format } else { self.formats()[0] };
+        self.encoding(format)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ExportOptions {
+    #[serde(default = "Preset::legacy")]
+    pub preset: Preset,
     pub format: Format,
     /// JPEG quality 1..100.
     pub quality: u8,
@@ -49,6 +146,8 @@ pub struct ExportOptions {
     pub full_chroma: bool,
     /// JPEG: progressive instead of baseline (sequential).
     pub progressive: bool,
+    /// TIFF compression (PNG is always compressed).
+    pub tiff_compression: TiffCompression,
     pub space: OutputSpace,
     /// Long edge in pixels; 0 = full resolution.
     pub long_edge: u32,
@@ -61,10 +160,12 @@ pub struct ExportOptions {
 impl Default for ExportOptions {
     fn default() -> Self {
         Self {
+            preset: Preset::Digital,
             format: Format::Jpeg,
             quality: 90,
             full_chroma: false,
             progressive: false,
+            tiff_compression: TiffCompression::Deflate,
             space: OutputSpace::Srgb,
             long_edge: 0,
             folder: PathBuf::new(),
@@ -82,22 +183,27 @@ pub struct Image16 {
 
 impl Image16 {
     /// 8-bit with a triangular-PDF dither of ±1 LSB, so smooth gradients don't band.
+    /// Rows run in parallel, each with its own seed: the result is the same on any
+    /// number of cores.
     pub fn to_rgb8(&self) -> Vec<u8> {
-        let mut st = 0x9E37_79B9u32;
-        let mut rnd = move || {
-            // xorshift32
-            st ^= st << 13;
-            st ^= st >> 17;
-            st ^= st << 5;
-            (st >> 8) as f32 / (1u32 << 24) as f32
-        };
-        self.px
-            .iter()
-            .map(|&v| {
+        use rayon::prelude::*;
+        let row = self.w as usize * 3;
+        let mut out = vec![0u8; self.px.len()];
+        out.par_chunks_mut(row.max(1)).zip(self.px.par_chunks(row.max(1))).enumerate().for_each(|(y, (o, i))| {
+            // xorshift32 from a hashed row number (never 0).
+            let mut st = (y as u32).wrapping_add(1).wrapping_mul(0x9E37_79B9) | 1;
+            let mut rnd = move || {
+                st ^= st << 13;
+                st ^= st >> 17;
+                st ^= st << 5;
+                (st >> 8) as f32 / (1u32 << 24) as f32
+            };
+            for (o, &v) in o.iter_mut().zip(i) {
                 let x = v as f32 * (255.0 / 65535.0) + (rnd() - rnd());
-                x.round().clamp(0.0, 255.0) as u8
-            })
-            .collect()
+                *o = x.round().clamp(0.0, 255.0) as u8;
+            }
+        });
+        out
     }
 }
 
@@ -368,57 +474,25 @@ pub fn jpeg_bytes(img: &Image16, o: &ExportOptions, icc: &[u8], exif: &[u8]) -> 
     crate::jpeg::encode_rgb8(&img.to_rgb8(), img.w, img.h, &js, &markers, icc).map_err(|e| anyhow::anyhow!("JPEG encoder: {e}"))
 }
 
-pub fn tiff16_bytes(img: &Image16, icc: &[u8], meta: &PhotoMeta) -> Result<Vec<u8>> {
-    use tiff::encoder::{Compression, DeflateLevel, Predictor, TiffEncoder, colortype};
-    use tiff::tags::Tag as T;
-    let mut buf = std::io::Cursor::new(Vec::new());
-    {
-        let mut enc = TiffEncoder::new(&mut buf)?
-            .with_compression(Compression::Deflate(DeflateLevel::Balanced))
-            .with_predictor(Predictor::Horizontal);
-        let mut im = enc.new_image::<colortype::RGB16>(img.w, img.h)?;
-        let e = im.encoder();
-        if !icc.is_empty() {
-            e.write_tag(T::Unknown(34675), icc)?;
-        }
-        e.write_tag(T::Software, concat!("Ljos ", env!("CARGO_PKG_VERSION")))?;
-        if !meta.make.is_empty() {
-            e.write_tag(T::Make, meta.make.as_str())?;
-        }
-        if !meta.model.is_empty() {
-            e.write_tag(T::Model, meta.model.as_str())?;
-        }
-        if let Some(d) = &meta.date_time {
-            e.write_tag(T::DateTime, d.as_str())?;
-        }
-        im.write_data(&img.px)?;
-    }
-    Ok(buf.into_inner())
+/// TIFF bytes: 16-bit, compressed as chosen, with the ICC profile, camera, date and
+/// resolution (`PPI`).
+pub fn tiff16_bytes(img: &Image16, compression: TiffCompression, icc: &[u8], meta: &PhotoMeta) -> Result<Vec<u8>> {
+    let m = crate::lossless::FileMeta {
+        icc,
+        exif: &[],
+        software: concat!("Ljos ", env!("CARGO_PKG_VERSION")),
+        make: &meta.make,
+        model: &meta.model,
+        date_time: meta.date_time.as_deref(),
+        ppi: PPI,
+    };
+    crate::lossless::tiff16(&img.px, img.w, img.h, compression, &m)
 }
 
+/// PNG bytes: 16-bit, Deflate, with the ICC profile, EXIF and resolution (`PPI`).
 pub fn png16_bytes(img: &Image16, icc: &[u8], exif: &[u8]) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    {
-        let mut info = png::Info::with_size(img.w, img.h);
-        info.color_type = png::ColorType::Rgb;
-        info.bit_depth = png::BitDepth::Sixteen;
-        if !icc.is_empty() {
-            info.icc_profile = Some(icc.to_vec().into());
-        }
-        if !exif.is_empty() {
-            info.exif_metadata = Some(exif.to_vec().into());
-        }
-        let mut enc = png::Encoder::with_info(&mut out, info)?;
-        enc.set_compression(png::Compression::Balanced);
-        let mut w = enc.write_header()?;
-        let mut be = Vec::with_capacity(img.px.len() * 2);
-        for v in &img.px {
-            be.extend_from_slice(&v.to_be_bytes());
-        }
-        w.write_image_data(&be)?;
-        w.finish()?;
-    }
-    Ok(out)
+    let m = crate::lossless::FileMeta { icc, exif, ppi: PPI, ..Default::default() };
+    Ok(crate::lossless::png16(&img.px, img.w, img.h, &m))
 }
 
 /// Writes to a temporary file next to the destination and renames it into place.
@@ -515,19 +589,23 @@ pub fn free_path(target: &Path) -> PathBuf {
     p
 }
 
-/// Exports `img` to `target`, or under a free name next to it (see `free_path`), and
-/// returns the path. The file is written under a temporary name, then linked to the
-/// final name, which fails rather than replacing a file that appeared meanwhile: an
-/// existing file is never overwritten.
+/// Exports `img` to `target`, or under a free name next to it (see `write_new`).
 pub fn save_new(target: &Path, img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<PathBuf> {
-    let data = encode(img, o, output, meta)?;
+    write_new(target, &encode(img, o, output, meta)?)
+}
+
+/// Writes a file's bytes to `target`, or under a free name next to it (see
+/// `free_path`), and returns the path. The file is written under a temporary name, then
+/// linked to the final name, which fails rather than replacing a file that appeared
+/// meanwhile: an existing file is never overwritten.
+pub fn write_new(target: &Path, data: &[u8]) -> Result<PathBuf> {
     let dir = target.parent().map(Path::to_path_buf).unwrap_or_default();
     std::fs::create_dir_all(&dir)?;
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let tmp = dir.join(format!(".ljos-export-{}-{nanos}.tmp", std::process::id()));
     {
         let mut f = std::fs::File::create(&tmp).with_context(|| format!("create {}", tmp.display()))?;
-        f.write_all(&data)?;
+        f.write_all(data)?;
         f.sync_all()?;
     }
     let result = (|| {
@@ -550,14 +628,18 @@ pub fn save_new(target: &Path, img: &Image16, o: &ExportOptions, output: &Output
     result
 }
 
-/// Exports `img` to `target`, replacing a file that is there: only after the user
-/// agreed to it. The new file is complete before it takes the old one's place.
+/// Exports `img` to `target`, replacing a file that is there (see `write_replace`).
 pub fn save_replace(target: &Path, img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: &PhotoMeta) -> Result<PathBuf> {
-    let data = encode(img, o, output, meta)?;
+    write_replace(target, &encode(img, o, output, meta)?)
+}
+
+/// Writes a file's bytes to `target`, replacing a file that is there: only after the
+/// user agreed to it. The new file is complete before it takes the old one's place.
+pub fn write_replace(target: &Path, data: &[u8]) -> Result<PathBuf> {
     if let Some(dir) = target.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    write_atomic(target, &data)?;
+    write_atomic(target, data)?;
     Ok(target.to_path_buf())
 }
 
@@ -571,7 +653,7 @@ pub fn encode(img: &Image16, o: &ExportOptions, output: &OutputTransform, meta: 
     let exif = exif_block(meta, img.w, img.h, o.space, PPI)?;
     match o.format {
         Format::Jpeg => jpeg_bytes(img, o, &output.icc, &exif),
-        Format::Tiff16 => tiff16_bytes(img, &output.icc, meta),
+        Format::Tiff16 => tiff16_bytes(img, o.tiff_compression, &output.icc, meta),
         Format::Png16 => png16_bytes(img, &output.icc, &exif),
     }
 }
@@ -635,7 +717,7 @@ pub fn estimate_size(
     let enc = |img: &Image16| -> Result<u64> {
         Ok(match o.format {
             Format::Jpeg => jpeg_bytes(img, o, &[], &[])?.len(),
-            Format::Tiff16 => tiff16_bytes(img, &[], &PhotoMeta::default())?.len(),
+            Format::Tiff16 => tiff16_bytes(img, o.tiff_compression, &[], &PhotoMeta::default())?.len(),
             Format::Png16 => png16_bytes(img, &[], &[])?.len(),
         } as u64)
     };
@@ -651,6 +733,46 @@ pub fn estimate_size(
 #[cfg(test)]
 mod save_tests {
     use super::*;
+
+    #[test]
+    fn presets_fix_what_they_dont_offer() {
+        let mut o = ExportOptions { format: Format::Png16, space: OutputSpace::ProPhoto, quality: 40, long_edge: 2048, ..Default::default() };
+        Preset::Digital.choose(&mut o);
+        assert_eq!((o.format, o.space, o.quality, o.full_chroma, o.progressive, o.long_edge), (Format::Jpeg, OutputSpace::Srgb, 90, false, false, 0));
+        Preset::Print.choose(&mut o);
+        assert_eq!((o.format, o.space, o.tiff_compression), (Format::Tiff16, OutputSpace::AdobeRgb, TiffCompression::Deflate));
+        // Print's choices stay; its JPEG is the highest quality.
+        (o.format, o.space) = (Format::Jpeg, OutputSpace::Srgb);
+        Preset::Print.apply(&mut o);
+        assert_eq!((o.format, o.space, o.quality, o.full_chroma, o.progressive), (Format::Jpeg, OutputSpace::Srgb, 100, true, false));
+        // What it doesn't offer goes back to its default.
+        (o.format, o.space) = (Format::Png16, OutputSpace::ProPhoto);
+        Preset::Print.apply(&mut o);
+        assert_eq!((o.format, o.space), (Format::Tiff16, OutputSpace::AdobeRgb));
+        Preset::Editing.choose(&mut o);
+        assert_eq!((o.format, o.space, o.tiff_compression), (Format::Tiff16, OutputSpace::ProPhoto, TiffCompression::Deflate));
+        // Only Custom changes the size.
+        o.long_edge = 2048;
+        Preset::Editing.apply(&mut o);
+        assert_eq!(o.long_edge, 0);
+        // Custom starts from Digital's options, and keeps ProPhoto out of JPEG.
+        Preset::Custom.choose(&mut o);
+        assert_eq!((o.preset, o.format, o.space, o.quality), (Preset::Custom, Format::Jpeg, OutputSpace::Srgb, 90));
+        (o.format, o.space, o.long_edge) = (Format::Tiff16, OutputSpace::ProPhoto, 2048);
+        Preset::Custom.apply(&mut o);
+        assert_eq!((o.space, o.long_edge), (OutputSpace::ProPhoto, 2048));
+        o.format = Format::Jpeg;
+        Preset::Custom.apply(&mut o);
+        assert_eq!(o.space, OutputSpace::Srgb);
+        // The recommended options keep the preset and the format.
+        let r = Preset::Custom.recommended(&ExportOptions { preset: Preset::Custom, format: Format::Png16, quality: 50, ..Default::default() });
+        assert_eq!((r.preset, r.format, r.space, r.quality), (Preset::Custom, Format::Png16, OutputSpace::Srgb, 90));
+        let r = Preset::Print.recommended(&ExportOptions { format: Format::Jpeg, space: OutputSpace::Srgb, ..Default::default() });
+        assert_eq!((r.preset, r.format, r.space, r.quality), (Preset::Print, Format::Jpeg, OutputSpace::AdobeRgb, 100));
+        // Preferences from before presets keep their options.
+        let old: ExportOptions = serde_json::from_str(r#"{"format":"Png16","space":"ProPhoto"}"#).unwrap();
+        assert_eq!((old.preset, old.format), (Preset::Custom, Format::Png16));
+    }
 
     #[test]
     fn exports_never_overwrite() {

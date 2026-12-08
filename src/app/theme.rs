@@ -55,6 +55,9 @@ pub fn setup(ctx: &egui::Context) {
         style.spacing.button_padding = egui::vec2(7.0, 3.0);
         style.spacing.slider_width = 150.0;
         style.spacing.interact_size.y = 20.0;
+        // Solid scroll bars: they take their own room beside the content (floating ones
+        // are drawn over it and widen on hover), always at full width.
+        style.spacing.scroll = egui::style::ScrollStyle::solid();
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
         v.panel_fill = PANEL;
@@ -72,7 +75,11 @@ pub fn setup(ctx: &egui::Context) {
         v.widgets.noninteractive.fg_stroke.color = TEXT;
         v.widgets.inactive.fg_stroke.color = TEXT;
         v.widgets.inactive.weak_bg_fill = Color32::from_rgb(40, 40, 44);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(52, 52, 57);
+        // (bg_fill is the scroll bars' handle and the checkboxes' box: lighter at each
+        // step of the interaction.)
+        v.widgets.inactive.bg_fill = Color32::from_rgb(88, 88, 94);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(118, 116, 112);
+        v.widgets.active.bg_fill = Color32::from_rgb(140, 134, 124);
         v.widgets.hovered.weak_bg_fill = Color32::from_rgb(54, 52, 50);
         v.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, ACCENT_DIM);
         v.widgets.active.weak_bg_fill = Color32::from_rgb(70, 58, 40);

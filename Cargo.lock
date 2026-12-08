@@ -1719,6 +1719,7 @@ version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytemuck",
+ "crc32fast",
  "eframe",
  "egui-phosphor",
  "egui-wgpu",

@@ -935,9 +935,10 @@ fn finish_color(px: vec2<i32>) -> vec4<f32> {
     return vec4<f32>(o, 1.0);
 }
 
+// The LUT is sampled uniformly in linear^(1/4) (color.rs, OutputTransform).
 fn encode(v: f32) -> f32 {
     let n = f32(arrayLength(&trc_lut));
-    let x = clamp(v, 0.0, 1.0) * (n - 1.0);
+    let x = sqrt(sqrt(clamp(v, 0.0, 1.0))) * (n - 1.0);
     let i0 = u32(floor(x));
     let i1 = min(i0 + 1u, u32(n) - 1u);
     return mix(trc_lut[i0], trc_lut[i1], x - floor(x));

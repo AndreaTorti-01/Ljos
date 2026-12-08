@@ -45,6 +45,8 @@ pub struct Prefs {
     pub filmstrip_w: f32,
     /// Filmstrip side in the export window; `None`: as in the main window.
     pub export_strip_left: Option<bool>,
+    /// Scroll bars of the panels and filmstrips: always shown, or never.
+    pub scroll_bars: bool,
 }
 
 /// Filmstrip size limits: small enough to recognize a photo, large enough to compare a
@@ -54,7 +56,7 @@ const FILMSTRIP_W: (f32, f32) = (100.0, 360.0);
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { export: ExportOptions::default(), filmstrip_left: true, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None }
+        Self { export: ExportOptions::default(), filmstrip_left: true, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None, scroll_bars: true }
     }
 }
 
@@ -170,6 +172,8 @@ pub struct LjosApp {
     renderer: Renderer,
     photos: Vec<Photo>,
     thumbs: ThumbWorkers,
+    /// The filmstrip's on-screen photos still waiting for thumbnails (last frame).
+    thumbs_on_screen: Vec<PathBuf>,
     current: Option<usize>,
     /// Other selected photos (Ctrl/Shift+click); the current one is always selected.
     selection: HashSet<PathBuf>,
@@ -241,6 +245,10 @@ pub struct LjosApp {
     /// Widths of the top bar's left and right groups (measured the frame before).
     left_w: f32,
     right_w: f32,
+    /// The top bar is on two rows this frame (decided once, for its height and layout).
+    top_two: bool,
+    /// The window's minimum size last sent, in points.
+    min_size: Vec2,
     /// The current sidecar could not be read: do not overwrite it.
     sidecar_locked: bool,
     pub selected_mask: Option<usize>,
@@ -313,6 +321,7 @@ impl LjosApp {
 
         let prefs = Prefs::load();
         ctx.set_zoom_factor(prefs.ui_zoom.clamp(0.75, 2.0));
+        widgets::set_scroll_bars(prefs.scroll_bars);
         let mut status = String::new();
         let (display, display_name, monitor) = match crate::display_icc::detect() {
             Some(d) => {
@@ -342,6 +351,7 @@ impl LjosApp {
             renderer,
             photos: Vec::new(),
             thumbs,
+            thumbs_on_screen: Vec::new(),
             current: None,
             selection: HashSet::new(),
             filter: None,
@@ -384,6 +394,8 @@ impl LjosApp {
             guide_hints_for: None,
             tools_w: 0.0,
             panel_w: PANEL_W,
+            top_two: false,
+            min_size: Vec2::ZERO,
             left_w: 0.0,
             right_w: 0.0,
             crop: crop_tool::CropTool::new(),
@@ -1236,15 +1248,36 @@ impl LjosApp {
 
     /// Whether the top bar needs two rows: the centered tools would touch the left or
     /// right group (widths measured the frame before).
+    /// The smallest window in which nothing overlaps or is cut: the top bar on two rows,
+    /// the panels at their widths with room for the photo, the export window's
+    /// controls beside its preview. In points (the interface zoom included).
+    fn min_window(&self, margin: f32) -> Vec2 {
+        const CANVAS: f32 = 240.0;
+        let top = (self.left_w + self.right_w + 16.0).max(self.tools_w) + margin;
+        let has = self.current.is_some();
+        let strip = !self.photos.is_empty();
+        let left = if strip && self.prefs.filmstrip_left { FILMSTRIP_W.0 } else { 0.0 };
+        let body = if has { self.panel_w } else { 0.0 } + left + CANVAS;
+        let export = if self.export.is_open() { self.export.min_width() } else { 0.0 };
+        let w = top.max(body).max(export).max(640.0);
+        let bottom = if strip && !self.prefs.filmstrip_left { FILMSTRIP_H.0 } else { 0.0 };
+        let h = (80.0 + bottom + CANVAS).max(480.0);
+        Vec2::new(w.ceil(), h.ceil())
+    }
+
     fn top_two_rows(&self, width: f32) -> bool {
         let gap = 16.0;
         self.current.is_some() && self.tools_w * 0.5 + self.left_w.max(self.right_w) + gap > width * 0.5
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        // One rhythm: icon squares 2 px apart, groups split by `bar_gap`, every
+        // control as tall as an icon square.
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.spacing_mut().interact_size.y = widgets::ICON_BOX;
         let full = ui.max_rect();
         // Too narrow for one row: the centered tools go to a second row.
-        let two = self.top_two_rows(full.width());
+        let two = self.top_two;
         let (bar, tools_row) = if two {
             let h = full.height() * 0.5;
             (Rect::from_min_size(full.min, Vec2::new(full.width(), h)), Rect::from_min_size(full.min + Vec2::new(0.0, h), Vec2::new(full.width(), h)))
@@ -1255,7 +1288,7 @@ impl LjosApp {
         let row = |l: egui::Layout| egui::UiBuilder::new().max_rect(bar).layout(l);
         // Left: library, history, clipboard, view.
         let lw = ui.scope_builder(row(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             if widgets::icon_button(ui, ph::FOLDER_OPEN, "Open a folder").clicked()
                 && let Some(d) = rfd::FileDialog::new().pick_folder()
             {
@@ -1269,16 +1302,16 @@ impl LjosApp {
             if !has {
                 return;
             }
-            ui.separator();
+            widgets::bar_gap(ui);
             self.mark_buttons(ui);
-            ui.separator();
+            widgets::bar_gap(ui);
             if ui.add_enabled_ui(self.can_undo(), |ui| widgets::icon_button(ui, ph::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)")).inner.clicked() {
                 self.undo();
             }
             if ui.add_enabled_ui(self.can_redo(), |ui| widgets::icon_button(ui, ph::ARROW_U_UP_RIGHT, "Redo (Ctrl+Shift+Z)")).inner.clicked() {
                 self.redo();
             }
-            ui.separator();
+            widgets::bar_gap(ui);
             if widgets::icon_button(ui, ph::COPY, "Copy settings (Ctrl+C)").clicked() {
                 self.copy_settings();
             }
@@ -1289,10 +1322,10 @@ impl LjosApp {
             {
                 self.paste_settings(None);
             }
-            ui.separator();
+            widgets::bar_gap(ui);
             let fit = self.view.fit;
             if widgets::icon_toggle(ui, fit, ph::CORNERS_OUT, "Fit (Z)").clicked() {
-                self.view.reset();
+                self.view.fit();
             }
             if widgets::icon_toggle(ui, !fit && (self.view.zoom - 1.0).abs() < 1e-3, ph::MAGNIFYING_GLASS_PLUS, "100% (Z, or click the photo)")
                 .clicked()
@@ -1300,7 +1333,14 @@ impl LjosApp {
                 self.view.set_100(None);
             }
             if self.source().is_some() {
-                ui.label(egui::RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).color(theme::TEXT_WEAK).size(11.5));
+                // As wide as "100%" at least, so the bar doesn't shift as the zoom changes.
+                let font = egui::FontId::proportional(11.5);
+                let w = widgets::text_w(ui, "100%", font.clone());
+                ui.add_space(4.0);
+                ui.allocate_ui_with_layout(Vec2::new(w, widgets::ICON_BOX), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_min_width(w);
+                    ui.label(egui::RichText::new(format!("{:.0}%", self.view.zoom * 100.0)).font(font).color(theme::TEXT_WEAK));
+                });
             }
         })
         .response
@@ -1308,25 +1348,19 @@ impl LjosApp {
         .width();
         // Right: export and interface options.
         let rw = ui.scope_builder(row(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
-            ui.add_space(4.0);
+            ui.add_space(6.0);
             if has {
                 self.export.button(ui);
-                ui.add_space(8.0);
+                widgets::bar_gap(ui);
+                let on = self.view.proof;
+                if widgets::icon_toggle(ui, on, ph::NOTE_BLANK, "Soft proof on white: the photo on a white page, with a white border").clicked() {
+                    self.view.set_proof(!on);
+                }
+                widgets::bar_gap(ui);
             }
-            let z = self.prefs.ui_zoom > 1.01;
-            if widgets::icon_toggle(ui, z, ph::TEXT_AA, "Larger interface").clicked() {
-                self.prefs.ui_zoom = if z { 1.0 } else { 1.25 };
-                ui.ctx().set_zoom_factor(self.prefs.ui_zoom);
-                self.prefs.save();
-            }
-            let left = self.prefs.filmstrip_left;
-            let (icon, tip) = if left { (ph::ROWS, "Filmstrip at the bottom") } else { (ph::COLUMNS, "Filmstrip on the left") };
-            if !self.photos.is_empty() && widgets::icon_button(ui, icon, tip).clicked() {
-                self.prefs.filmstrip_left = !left;
-                self.scroll_to_current = true;
-                self.prefs.save();
-            }
-            ui.add_space(14.0);
+            self.interface_menu(ui);
+            widgets::bar_gap(ui);
+            ui.add_space(4.0);
             self.monitor_indicator(ui);
         })
         .response
@@ -1343,7 +1377,7 @@ impl LjosApp {
             let w = ui
                 .scope_builder(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
                     panels::geometry_bar(self, ui);
-                    ui.separator();
+                    widgets::bar_gap(ui);
                     panels::mask_bar(self, ui);
                     ui.min_rect().width()
                 })
@@ -1353,6 +1387,36 @@ impl LjosApp {
                 ui.ctx().request_discard("top bar width");
             }
         }
+    }
+
+    /// The interface options, in a menu: their own toggles in the top bar were three
+    /// icons for rarely changed settings.
+    fn interface_menu(&mut self, ui: &mut egui::Ui) {
+        let r = widgets::icon_button(ui, ph::GEAR_SIX, "Interface options");
+        egui::Popup::menu(&r).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+            let mut large = self.prefs.ui_zoom > 1.01;
+            let c = ui.checkbox(&mut large, "Larger interface");
+            widgets::mark(ui, "check:Larger interface", c.rect);
+            if c.changed() {
+                self.prefs.ui_zoom = if large { 1.25 } else { 1.0 };
+                ui.ctx().set_zoom_factor(self.prefs.ui_zoom);
+                self.prefs.save();
+            }
+            let mut horizontal = !self.prefs.filmstrip_left;
+            let c = ui.checkbox(&mut horizontal, "Horizontal filmstrip");
+            widgets::mark(ui, "check:Horizontal filmstrip", c.rect);
+            if c.changed() {
+                self.prefs.filmstrip_left = !horizontal;
+                self.scroll_to_current = true;
+                self.prefs.save();
+            }
+            let c = ui.checkbox(&mut self.prefs.scroll_bars, "Show scroll bars");
+            widgets::mark(ui, "check:Show scroll bars", c.rect);
+            if c.changed() {
+                widgets::set_scroll_bars(self.prefs.scroll_bars);
+                self.prefs.save();
+            }
+        });
     }
 
     /// Done and rejected toggles for the selected photos.
@@ -1407,6 +1471,13 @@ impl LjosApp {
         let shown = self.shown();
         let sel: Vec<bool> = (0..self.photos.len()).map(|i| self.is_selected(i)).collect();
         let out = strip::strip(ui, "filmstrip", &self.photos, &shown, self.current, &sel, vertical, scroll);
+        // The thumbnails on screen are made first; the queue is reordered only when that
+        // set changes.
+        let missing: Vec<PathBuf> = out.missing.iter().map(|&i| self.photos[i].path.clone()).collect();
+        if missing != self.thumbs_on_screen {
+            self.thumbs.prioritize_all(&missing);
+            self.thumbs_on_screen = missing;
+        }
         if let Some((i, m)) = out.clicked {
             self.strip_click(i, m);
             // The user picked it: it is already in view.
@@ -1569,7 +1640,11 @@ impl eframe::App for LjosApp {
         let jumps = self.jumps;
         self.preset_applied = false;
 
-        let two = self.top_two_rows(ui.max_rect().width());
+        // Decided here, from the width inside the bar's margins, and used by both the
+        // bar's height and its layout, so the two always agree.
+        let margin = egui::Frame::side_top_panel(&ctx.global_style()).inner_margin.sum().x;
+        self.top_two = self.top_two_rows(ui.max_rect().width() - margin);
+        let two = self.top_two;
         egui::Panel::top("top").exact_size(if two { 80.0 } else { 40.0 }).show(ui, |ui| self.top_bar(ui));
         let has = self.current.is_some();
         if !self.photos.is_empty() {
@@ -1615,7 +1690,7 @@ impl eframe::App for LjosApp {
                     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(r.width() / n.x, r.height() / n.y));
                     ui.painter().image(self.grain.id(), r, uv, Color32::WHITE);
                 }
-                let need = egui::ScrollArea::vertical()
+                let need = widgets::scroll_area(egui::ScrollArea::vertical())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         widgets::fit_begin(ui);
@@ -1630,8 +1705,7 @@ impl eframe::App for LjosApp {
                     .inner;
                 // The panel is as wide as its widest row (plus margins and the scroll
                 // bar); a change is redrawn at once.
-                let s = &ui.spacing().scroll;
-                let w = need + 20.0 + s.bar_width + s.bar_inner_margin + s.bar_outer_margin;
+                let w = need + 20.0 + widgets::bar_room(ui);
                 if (w - self.panel_w).abs() > 0.5 {
                     self.panel_w = w;
                     ui.ctx().request_discard("panel width");
@@ -1644,6 +1718,12 @@ impl eframe::App for LjosApp {
             self.canvas(ui, frame);
             self.toast(ui, rect);
         });
+        let min = self.min_window(margin);
+        if (min - self.min_size).abs().max_elem() > 0.5 {
+            self.min_size = min;
+            log::debug!("minimum window size {:.0} x {:.0} points", min.x, min.y);
+            ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(min));
+        }
         if has {
             self.export_window(&ctx);
         }
@@ -1652,7 +1732,7 @@ impl eframe::App for LjosApp {
         if let Some(r) = self.export.take_request() {
             self.save_now();
             let film = self.film.get_or_insert_with(crate::film::gold200).clone();
-            self.export.start(r.paths, r.targets, r.replace, &self.prefs.export, film, &ctx);
+            self.export.start(r, &self.prefs.export, film, &ctx);
         }
 
         // A photo switch, undo, redo or paste replaced the settings: not an edit.
@@ -1695,7 +1775,7 @@ pub fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 
 pub fn run(inputs: Vec<PathBuf>) -> anyhow::Result<()> {
     // The minimum leaves room for the panel, a filmstrip and the photo.
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_min_inner_size([900.0, 600.0]).with_title("Ljós");
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size([1500.0, 950.0]).with_min_inner_size([640.0, 480.0]).with_title("Ljós");
     if let Some(icon) = theme::icon() {
         viewport = viewport.with_icon(Arc::new(icon));
     }

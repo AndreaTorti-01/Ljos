@@ -43,7 +43,8 @@ This is the camera-independent reference the owner asked for: tools never see ca
 - **Output** (`OutputTransform`): the ProPhoto → destination matrix comes from moxcms
   profiles (sRGB, Display P3, Adobe RGB, ProPhoto, or the monitor's ICC profile, detected
   automatically, for display). Encoding
-  uses a 4096-entry inverse-TRC LUT, and a gamut fit desaturates out-of-gamut colors. The
+  uses a 4096-entry inverse-TRC LUT (sampled in linear^(1/4), inverted by bisection on
+  the profile's curve: moxcms's own `inverse` breaks on a pure gamma), and a gamut fit desaturates out-of-gamut colors. The
   ICC profile is embedded on export.
 
 ## Tone

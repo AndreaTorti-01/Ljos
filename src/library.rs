@@ -141,7 +141,22 @@ impl ThumbWorkers {
         self.queue.0.lock().unwrap().clear();
     }
 
-    /// Moves a path to the front of the queue (visible thumbnails first).
+    /// Moves the queued `paths` to the front, in their order (the thumbnails on
+    /// screen before the others).
+    pub fn prioritize_all(&self, paths: &[PathBuf]) {
+        let mut g = self.queue.0.lock().unwrap();
+        let mut front: Vec<PathBuf> = Vec::new();
+        for p in paths {
+            if let Some(i) = g.iter().position(|q| q == p) {
+                front.push(g.remove(i).unwrap());
+            }
+        }
+        for p in front.into_iter().rev() {
+            g.push_front(p);
+        }
+    }
+
+    /// Moves a path to the front of the queue.
     pub fn prioritize(&self, path: &Path) {
         let mut g = self.queue.0.lock().unwrap();
         if let Some(i) = g.iter().position(|p| p == path) {

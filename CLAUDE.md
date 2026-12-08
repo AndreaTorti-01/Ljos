@@ -66,7 +66,7 @@ below as the task needs them.
 
 ```bash
 cargo build --release
-cargo test --release                       # unit tests (color, tone, xmp, geometry, perspective, film LUT, marks)
+cargo test --release                       # unit tests (color, tone, xmp, geometry, perspective, film LUT, marks, encoders)
 target/release/ljos <files or folders>     # GUI
 target/release/ljos render in.NEF out.jpg --long 1600 [--set basic.exposure=0.5 ...]
 target/release/ljos render in.NEF dir/x.jpg --variants list.txt   # many variants, one decode
@@ -100,10 +100,11 @@ render and about 30 s for a 24 MP export.
 | `src/xmp.rs` | `.xmp2` sidecar read/write: `crs:` fields (Lightroom compatible), `ljos:Settings` JSON, crop fields |
 | `src/presets.rs` | Reset / Auto / Kodak Gold 200 presets, auto noise reduction |
 | `src/display_icc.rs` | monitor ICC profile detection (Windows, macOS, Linux) |
-| `src/export.rs` | JPEG / TIFF16 / PNG16 with EXIF (every raw field, GPS too) and ICC, file name templates, atomic writes, size estimate |
-| `src/jpeg.rs` | mozjpeg through its C API (`mozjpeg-sys`): baseline/progressive, 4:2:0/4:4:4, ICC, density |
+| `src/export.rs` | export presets (Digital, Print, Editing, Custom), JPEG / TIFF16 / PNG16 with EXIF (every raw field, GPS too) and ICC, file name templates, atomic writes, size estimate |
+| `src/jpeg.rs` | mozjpeg through its C API (`mozjpeg-sys`): baseline/progressive, 4:2:0/4:4:4, ICC, density; parallel strips joined losslessly |
+| `src/lossless.rs` | 16-bit TIFF (ZIP or none) and PNG writers, compressed on all cores |
 | `src/library.rs` | photo states (to do, done, rejected: the folder, `ljos-done/`, `ljos-rejected/`), background folder scans, thumbnail threads, moves |
-| `src/app/` | `mod.rs` (state, library, rescans, selection, marks, undo, clipboard, top bar), `batch.rs` (presets and paste on many photos, in the background), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, options), `widgets.rs`, `theme.rs` |
+| `src/app/` | `mod.rs` (state, library, rescans, selection, marks, undo, clipboard, top bar), `batch.rs` (presets and paste on many photos, in the background), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, presets and options), `widgets.rs` (sliders, icon buttons, segmented controls), `theme.rs` |
 | `build.rs`, `assets/ljos.ico` | Windows: icon embedded in the executable (`winresource`) |
 | `assets/` | logo (from `tools/gen_logo.py`), fonts (Manrope, Marcellus; OFL) |
 | `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |

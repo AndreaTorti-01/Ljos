@@ -352,7 +352,11 @@ impl OutputSpace {
 }
 
 /// An RGB destination: linear ProPhoto -> destination linear RGB matrix, plus a
-/// 1D encoding LUT (linear -> encoded, uniformly sampled on 0..1).
+/// 1D encoding LUT (linear -> encoded). The LUT is sampled uniformly in the fourth
+/// root of linear light (entry `i` is the encoding of `lut_linear(i)`): a pure gamma
+/// is infinitely steep at black, and in that domain every output curve is smooth and
+/// flat at black, so linear interpolation stays within a small fraction of a 16-bit
+/// level everywhere.
 #[derive(Clone, Debug)]
 pub struct OutputTransform {
     pub matrix: Mat3,
@@ -362,6 +366,12 @@ pub struct OutputTransform {
 }
 
 pub const TRC_LUT_SIZE: usize = 4096;
+
+/// The linear value that the LUT's entry `i` (of `TRC_LUT_SIZE`) encodes.
+pub fn lut_linear(i: usize) -> f32 {
+    let u = i as f32 / (TRC_LUT_SIZE - 1) as f32;
+    (u * u) * (u * u)
+}
 
 impl OutputTransform {
     pub fn from_profile(profile: &moxcms::ColorProfile, name: &str) -> anyhow::Result<Self> {
@@ -374,13 +384,36 @@ impl OutputTransform {
         }
         let matrix = mul(&inverse(&dst_to_xyz), &prophoto_to_xyz());
         let trc = profile.red_trc.as_ref().ok_or_else(|| anyhow::anyhow!("profile has no TRC (not matrix/shaper)"))?;
-        let inv = trc.inverse().map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        let eval = inv.make_linear_evaluator().map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        // The encoding is the inverse of the profile's decoding curve, found by
+        // bisection on the curve itself: moxcms's `inverse` treats a pure gamma (a
+        // one-entry curve, as in Adobe RGB and ProPhoto) as a one-entry table.
+        let eval = trc.make_linear_evaluator().map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let trc_lut = (0..TRC_LUT_SIZE)
-            .map(|i| eval.evaluate_value(i as f32 / (TRC_LUT_SIZE - 1) as f32).clamp(0.0, 1.0))
+            .map(|i| {
+                let y = lut_linear(i);
+                let (mut lo, mut hi) = (0f32, 1f32);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if eval.evaluate_value(mid) < y {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                (0.5 * (lo + hi)).clamp(0.0, 1.0)
+            })
             .collect();
         let icc = profile.encode().unwrap_or_default();
         Ok(Self { matrix, trc_lut, icc, name: name.to_string() })
+    }
+
+    /// Encodes a linear value, as `encode` in pipeline.wgsl does.
+    pub fn encode(&self, v: f32) -> f32 {
+        let n = self.trc_lut.len();
+        let x = v.clamp(0.0, 1.0).sqrt().sqrt() * (n - 1) as f32;
+        let i0 = x.floor() as usize;
+        let i1 = (i0 + 1).min(n - 1);
+        self.trc_lut[i0] + (self.trc_lut[i1] - self.trc_lut[i0]) * (x - i0 as f32)
     }
 
     pub fn standard(space: OutputSpace) -> Self {
@@ -420,6 +453,39 @@ pub fn icc_description(bytes: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_encodings_invert_their_profiles() {
+        // Encoding of mid grey (linear 0.18) in each space: the profiles' own curves.
+        let srgb = 1.055 * 0.18f32.powf(1.0 / 2.4) - 0.055;
+        let adobe = 0.18f32.powf(256.0 / 563.0);
+        let prophoto = 0.18f32.powf(256.0 / 461.0);
+        for (sp, want) in [(OutputSpace::Srgb, srgb), (OutputSpace::DisplayP3, srgb), (OutputSpace::AdobeRgb, adobe), (OutputSpace::ProPhoto, prophoto)] {
+            let t = OutputTransform::standard(sp);
+            let got = t.encode(0.18);
+            assert!((got - want).abs() < 2e-3, "{sp:?}: {got} vs {want}");
+            assert!(t.trc_lut.windows(2).all(|w| w[1] >= w[0]) && t.trc_lut[TRC_LUT_SIZE - 1] > 0.999, "{sp:?}");
+            // Exact to a small fraction of a 16-bit level everywhere, black included.
+            // The profiles store their gammas in 8.8 fixed point: 563/256 and 461/256.
+            if let Some(g) = match sp {
+                OutputSpace::AdobeRgb => Some(563.0 / 256.0),
+                OutputSpace::ProPhoto => Some(461.0 / 256.0),
+                _ => None,
+            } {
+                for k in 0..=1000 {
+                    let x = (k as f32 / 1000.0).powi(8);
+                    let err = (t.encode(x) - x.powf(1.0 / g)).abs() * 65535.0;
+                    assert!(err < 0.1, "{sp:?} at {x}: {err} levels");
+                }
+            }
+            // Decoding takes every 8-bit level back to where it came from.
+            let d = decode_table(&t, 256);
+            for (c, &l) in d.iter().enumerate() {
+                let e = t.encode(l) * 255.0;
+                assert!((e - c as f32).abs() < 0.01, "{sp:?} level {c}: {e}");
+            }
+        }
+    }
 
     #[test]
     fn temp_tint_roundtrip() {
@@ -464,7 +530,7 @@ mod tests {
             assert!((c - 1.0).abs() < 2e-3, "{w:?}");
         }
         // TRC: linear 0.18 -> ~0.4614 encoded
-        let v = o.trc_lut[(0.18 * (TRC_LUT_SIZE - 1) as f64).round() as usize];
+        let v = o.encode(0.18);
         assert!((v - 0.4614).abs() < 3e-3, "{v}");
     }
 }
@@ -485,37 +551,42 @@ mod print_consts {
     }
 }
 
+/// Linear value of each of `levels` encoded values (0..levels-1) of an output space:
+/// the inverse of its linear -> encoded LUT.
+pub fn decode_table(t: &OutputTransform, levels: usize) -> Vec<f32> {
+    let n = t.trc_lut.len();
+    let top = (levels - 1) as f32;
+    (0..levels)
+        .map(|c| {
+            let y = c as f32 / top;
+            let i = t.trc_lut.partition_point(|&v| v < y).min(n - 1);
+            if i == 0 {
+                return 0.0;
+            }
+            let (a, b) = (t.trc_lut[i - 1], t.trc_lut[i]);
+            let t = if b > a { (y - a) / (b - a) } else { 0.0 };
+            let u = ((i - 1) as f32 + t) / (n - 1) as f32;
+            (u * u) * (u * u)
+        })
+        .collect()
+}
+
 /// Converts encoded 8-bit RGB pixels (RGBA, alpha untouched) from one output space to
 /// another, through linear light: for showing an exported file on the monitor.
 pub fn convert_rgba8(px: &mut [u8], from: &OutputTransform, to: &OutputTransform) {
     if from.matrix == to.matrix && from.trc_lut == to.trc_lut {
         return;
     }
-    // Decoding table of `from`: the inverse of its linear -> encoded LUT.
-    let n = from.trc_lut.len();
-    let decode: Vec<f32> = (0..256)
-        .map(|c| {
-            let y = c as f32 / 255.0;
-            let i = from.trc_lut.partition_point(|&v| v < y).min(n - 1);
-            if i == 0 {
-                return 0.0;
-            }
-            let (a, b) = (from.trc_lut[i - 1], from.trc_lut[i]);
-            let t = if b > a { (y - a) / (b - a) } else { 0.0 };
-            ((i - 1) as f32 + t) / (n - 1) as f32
-        })
-        .collect();
+    let decode = decode_table(from, 256);
     let m = mul(&to.matrix, &inverse(&from.matrix));
     let m: [[f32; 3]; 3] = m.map(|r| r.map(|v| v as f32));
-    let enc = &to.trc_lut;
-    let k = (enc.len() - 1) as f32;
     use rayon::prelude::*;
     px.par_chunks_mut(4 * 4096).for_each(|chunk| {
         for p in chunk.chunks_exact_mut(4) {
             let l = [decode[p[0] as usize], decode[p[1] as usize], decode[p[2] as usize]];
             for c in 0..3 {
                 let v = (m[c][0] * l[0] + m[c][1] * l[1] + m[c][2] * l[2]).clamp(0.0, 1.0);
-                p[c] = (enc[(v * k).round() as usize] * 255.0).round() as u8;
+                p[c] = (to.encode(v) * 255.0).round() as u8;
             }
         }
     });

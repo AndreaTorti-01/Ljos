@@ -37,6 +37,13 @@ from Windows").
   scans find photos in all three, and a single file after it moved; an Adobe `.xmp`
   seeds the first `.xmp2`
 - exports never overwrite (free name, no-clobber link)
+- encoders: parallel JPEG strips join into a file as good and as small as one encode
+  (every sampling and scan mode); TIFF (ZIP, none) and PNG round-trip exactly, with
+  ICC, EXIF and 300 ppi
+- export preview: the downscale keeps flat colors and averages in linear light
+
+`cargo run --release --example encbench -- some.jpg` times mozjpeg on one core against
+the parallel encode, with sizes and PSNR.
 
 Nothing exercises the GPU pipeline yet. Use CLI renders for that.
 
@@ -147,10 +154,11 @@ each frame: name, x, y, w, h in physical pixels, and its text. `widgets::mark` a
 | `button:<tooltip's first words>` | icon buttons, e.g. `button:Crop` |
 | `button:Add a radial mask`, `button:Export` | open the mask panel and the export window |
 | `button:Back to the controls` | closes the mask panel |
-| `dialog:export`, `format:<JPEG, TIFF 16, PNG 16>`, `button:All`, `button:This photo`, `button:Export and move`, `button:Close` | export window and its controls |
+| `button:Interface options`, `check:Larger interface`, `check:Horizontal filmstrip`, `check:Show scroll bars` | the top bar's interface menu and its toggles (the menu stays open until a click outside it) |
+| `dialog:export`, `button:<Digital, Print, Editing, Custom>` (presets), `export:about` (the preset's text, none for Custom), `button:<JPEG, TIFF 16, PNG 16>`, `button:This photo`, `button:Close`, `button:Recommended settings` | export window and its controls |
 | `export:preview` (text = `busy`, `<w>x<h>` or `error`), `export:size` (bytes, or `busy`), `button:Fit`, `button:100%` | export preview, file size, zoom |
-| `value:Long edge`, `value:Short edge`, `value:Quality`, `button:Optimized color`, `button:Full color`, `button:Baseline`, `button:Progressive`, `combo:space` (text = the space), `item:<space>` | export options, the color space menu's items while it is open |
-| `edit:Name` (text = template), `button:Add to the name`, `item:{name}` …, `button:The raw's name`, `name:example` | file name template, its menu, its reset button, the example name |
+| `value:Long edge`, `value:Short edge` (typed fields, Custom only), `slider:Quality`, `value:Quality`, `button:<Optimized, Full>`, `button:<Baseline, Progressive>`, `button:<ZIP, None>`, `button:<sRGB, Display P3, Adobe RGB, ProPhoto>`, `button:Folder`, `edit:Name`, `name:example` | export options; which rows exist depends on the preset and the format |
+| `edit:Name` (text = template), `button:Add to the name`, `item:{name}` …, `name:example` | file name template, its menu, the example name |
 | `filmstrip:<file>`, `export strip:<file>`, `export:filmstrip` | thumbnails of the main and export filmstrips, the export strip area |
 | `panel`, `canvas`, `filmstrip` | areas |
 | `monitor` | monitor profile indicator (text = what it shows) |

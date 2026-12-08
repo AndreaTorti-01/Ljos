@@ -265,7 +265,7 @@ Requested by the owner (requirements.md, fifth session):
 - **Batches** (`app/batch.rs`): after a confirmation, one photo at a time in the
   background (Auto and Gold 200 decode each raw to measure it; Reset and paste only
   rewrite sidecars). Each photo's undo history gets its old settings.
-- **Export:** "This photo", "k selected" and "n done"; a note says how many are still
+- **Export:** "This photo", "k selected" and "n marked done"; a note says how many are still
   to do or rejected. The move-on-export box is gone.
 - **Drags** (sliders, crop, pan) confine the pointer to the window
   (`CursorGrab::Confined`).
@@ -358,6 +358,85 @@ Requested by the owner (requirements.md, fifth session):
   marks), and a headless smoke run: the four example lines appear, dragging one end
   saves only that guide, the filmstrip starts on the left. No screenshots were looked
   at.
+
+## Done (session 13, 2026-12)
+
+- **Faster exports.** A 24 MP photo (D3200, RTX 3060, 12 threads), file encoding and
+  writing only:
+  - JPEG baseline 1.4 s → 0.36 s: mozjpeg on all cores (strips joined losslessly,
+    `jpeg::join`), same quality and size within 0.05 dB and 0.1 %; dithering in
+    parallel (0.31 s → 0.04 s). Progressive 1.8 s → 1.2 s (its scan search runs once,
+    on one core).
+  - TIFF 4.1 s → 0.55 s, PNG 4.6 s → 1.1 s, both about 1 % smaller (`lossless.rs`).
+  - Exporting the photo in the preview writes the file the preview already encoded.
+  - Photoshop is still somewhat faster at JPEG: its encoder doesn't run mozjpeg's
+    trellis quantization, which is most of the encode time and makes smaller files at
+    the same quality.
+- **Lossless compression:** TIFF "ZIP" (Deflate with predictor, default) or "None";
+  PNG always compressed (no reader needs it uncompressed). LZW left out: on 16-bit
+  photos it is often larger than none. Kept "None" for TIFF because Microsoft doesn't
+  document Deflate TIFF in Windows' decoder and Lightroom Classic 15.3–15.4 fail on
+  16-bit Deflate TIFFs (Adobe bug, fixed in 15.5). `ljos render --uncompressed`.
+- **Export presets:** Digital (JPEG 90, 4:2:0, baseline, sRGB), Print (TIFF 16 ZIP
+  or JPEG 100 4:4:4 baseline; Adobe RGB or sRGB), Editing (TIFF 16 ZIP, ProPhoto) and
+  Custom, which has every option and starts from Digital's. The presets export at full
+  size; only Custom changes the size (one row: long and short edge, typed in px). The
+  folder and name are editable in every preset. Preferences saved before presets
+  open in Custom (`export::Preset`).
+- **Recommended settings** (the reset icon in the export window's header): the
+  preset's recommended options in the current format, full size, in the photo folder,
+  under the raw's name. The preset and the format stay.
+- **Export panel redone:** every choice is a segmented control, every row shares one
+  label column, Quality is the editing panel's track.
+- **Top bar evened out:** every icon button is one 26 px square (no frame at rest),
+  groups are split by the same thin line, and the zoom percentage has a fixed width.
+- **Top bar never half wrapped:** the bar's height and its layout used two different
+  widths (with and without the panel's margins), so in a 16 px band it was one row
+  tall with two rows inside. One decision per frame now sets both.
+- **No stale edits after zooming:** leaving Fit moved the old whole-frame layer on top
+  (an older edit showed until the new render landed), and the layer underneath kept
+  an older edit around the zoomed render until the full-quality pass ended. Layers now
+  carry a content epoch, only the newest content is drawn, the stale layer is
+  dropped, and the layer underneath is refreshed right after each edit, before the
+  full-quality pass. Zooming out before it is ready shows the older whole photo under
+  the newest render (never a lone rectangle), dimmed with a spinner after 0.2 s.
+- **Thumbnails on screen first:** the filmstrip reports the visible photos still
+  without a thumbnail and they jump the queue (`ThumbWorkers::prioritize_all`).
+- **Export preview dims** (fading over 0.15 s) while a new version is made, with the
+  spinner.
+- **Export names:** the default folder is "Photo folder" (the folder the photos were
+  opened from, also for those in `ljos-done`/`ljos-rejected`); the batch button reads
+  "n marked done".
+- **Scroll bars never over the controls:** solid scroll bars (egui's floating ones were
+  drawn over the content and widened on hover); the panels and filmstrips leave
+  their room (`widgets::bar_room`). A setting shows them always, at full width (the
+  default), or never (the wheel still scrolls, and the room goes to the content).
+- **Interface menu** (gear icon, top right): Larger interface, Horizontal filmstrip
+  and Show scroll bars, as checkboxes; it replaces two top-bar icons.
+- **Minimum window size, measured:** the top bar on two rows, the controls panel and
+  filmstrip at their widths beside a 240-point photo area, and the export window's
+  controls beside its preview (`min_window`, sent whenever it changes; at least
+  640 × 480 points, interface zoom included). Without a window manager (Xvfb) nothing
+  enforces it, so the headless run can't check it.
+- **Adobe RGB and ProPhoto output fixed** (exports and preview, broken before this
+  session too): moxcms inverts a pure-gamma curve as a one-entry table, so the
+  encoding went white above 2 % linear. Ljós now inverts the curve itself, and the
+  encoding LUT is sampled in linear^(1/4), exact to 0.1 of a 16-bit level near black.
+  Monitor profiles with a pure gamma were affected the same way.
+- **No lag when the export window opens:** the preview starts after the opening
+  animation, and at fit only a monitor-sized layer is uploaded (the full-size tiles
+  only from 100 %).
+- **Export preview as sharp as the editor:** below 100 % it was the full file shrunk
+  by the GPU's mipmaps (trilinear, which aliases and looks crisper). It is now
+  downscaled like the editor's view (Lanczos-3 in linear light) and drawn pixel for
+  pixel. The editor's view is now drawn pixel for pixel too: its frame could be up to
+  a pixel larger than its render, which softened part of the photo by up to half a
+  pixel.
+- **Soft proof on white** (top right, next to Export): a white canvas, and the photo
+  zoomed out inside a white border (6 % of the canvas's shorter side). The wheel goes
+  down to that border, Fit fills the canvas as before, and a new photo or Z returns to
+  the border while the proof is on.
+- **To check:** Deflate TIFF in Windows Photos.
 
 ## Known issues / next technical work
 

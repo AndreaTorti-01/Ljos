@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use ljos::{color, export, gpu::Gpu, lens::LensCorrection, raw, render, settings::Settings};
 
 fn usage() -> ! {
-    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--progressive] [--full-color]\n         [--preset reset|auto|gold200] [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
+    eprintln!("usage: ljos [files or folders...]\n       ljos settings   (prints default settings JSON)\n       ljos render <raw> <out.jpg|tif|png> [--long N] [--quality Q] [--space srgb|p3|adobe|prophoto] [--estimate]\n         [--progressive] [--full-color] [--uncompressed (TIFF)]\n         [--preset reset|auto|gold200] [--settings file.json] [--set basic.exposure=0.5 ...]\n         [--variants list.txt]  (lines: \"name.jpg path=value ...\", written next to <out>)");
     std::process::exit(2)
 }
 
@@ -28,10 +28,11 @@ fn cli_render(args: &[String]) -> Result<()> {
     let mut i = 2;
     while i < args.len() {
         match args[i].as_str() {
-            "--estimate" | "--progressive" | "--full-color" => {
+            "--estimate" | "--progressive" | "--full-color" | "--uncompressed" => {
                 match args[i].as_str() {
                     "--estimate" => estimate = true,
                     "--progressive" => o.progressive = true,
+                    "--uncompressed" => o.tiff_compression = export::TiffCompression::None,
                     _ => o.full_chroma = true,
                 }
                 i += 1;

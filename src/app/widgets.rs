@@ -145,8 +145,6 @@ pub struct Slider<'a> {
     locked: bool,
     logarithmic: bool,
     fine: bool,
-    /// Mouse counts per shown step (1 by default).
-    counts: f32,
 }
 
 pub struct SliderOut {
@@ -214,7 +212,7 @@ fn step_limits(start: f32, lo: f32, hi: f32, step: f64, log: bool) -> (f64, f64)
 /// The track: rail, fill up to the handle, handle. Returns the response and whether
 /// the value changed.
 #[allow(clippy::too_many_arguments)]
-fn track(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
+pub fn track(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, lo: f32, hi: f32, step: f64, grid: f64, log: bool, width: f32, rail_h: f32, fill: Color32) -> (egui::Response, bool) {
     let h = ui.spacing().interact_size.y;
     // A stable id: the drag state must survive rows appearing above it mid-drag.
     let (_, rect) = ui.allocate_space(Vec2::new(width, h));
@@ -297,7 +295,7 @@ fn track(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, lo: f32, hi: f32, step: f
         let rail = Rect::from_center_size(rect.center(), Vec2::new(rect.width(), rail_h));
         let cr = vis.widgets.inactive.corner_radius;
         let p = ui.painter();
-        p.rect_filled(rail, cr, vis.widgets.inactive.bg_fill);
+        p.rect_filled(rail, cr, Color32::from_rgb(52, 52, 57));
         let cx = x0 + frac(*v) * (x1 - x0);
         if vis.slider_trailing_fill {
             let f = Rect::from_min_max(rail.min, Pos2::new(cx.max(rail.left()), rail.max.y));
@@ -311,7 +309,7 @@ fn track(ui: &mut egui::Ui, id: egui::Id, v: &mut f32, lo: f32, hi: f32, step: f
 
 impl<'a> Slider<'a> {
     pub fn new(label: &'a str, v: &'a mut f32, range: std::ops::RangeInclusive<f32>, default: f32) -> Self {
-        Self { label, v, range, default, secondary: false, decimals: 0, suffix: "", locked: false, logarithmic: false, fine: false, counts: 1.0 }
+        Self { label, v, range, default, secondary: false, decimals: 0, suffix: "", locked: false, logarithmic: false, fine: false }
     }
     pub fn secondary(mut self) -> Self {
         self.secondary = true;
@@ -340,17 +338,11 @@ impl<'a> Slider<'a> {
         self
     }
 
-    /// Slower drags: `counts` mouse counts per shown step.
-    pub fn slow(mut self, counts: f32) -> Self {
-        self.counts = counts.max(1.0);
-        self
-    }
-
     pub fn show(self, ui: &mut egui::Ui) -> SliderOut {
-        let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic, fine, counts } = self;
+        let Slider { label, v, range, default, secondary, decimals, suffix, locked, logarithmic, fine } = self;
         let (lo, hi) = (*range.start(), *range.end());
         let grid = slider_step(decimals);
-        let step = if fine { (hi - lo) as f64 / temperature_counts() } else { grid / counts as f64 };
+        let step = if fine { (hi - lo) as f64 / temperature_counts() } else { grid };
         let r = ui.add_enabled_ui(!locked, |ui| {
             ui.horizontal(|ui| {
                 let (font, color) = if secondary {
@@ -745,18 +737,74 @@ pub fn faded_text(ui: &egui::Ui, rect: Rect, text: &str, font: FontId, color: Co
     true
 }
 
-/// Icon button (Phosphor glyph) with a tooltip.
-pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
-    let r = ui.add(egui::Button::new(egui::RichText::new(icon).size(16.0))).on_hover_text(tip);
+// ---- Scroll bars of the main window's panels and filmstrips ----
+
+static SHOW_BARS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Shows the panels' scroll bars always, or never (the wheel still scrolls).
+pub fn set_scroll_bars(on: bool) {
+    SHOW_BARS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn scroll_bars() -> bool {
+    SHOW_BARS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// A panel's scroll area with its scroll bar always shown, or never.
+pub fn scroll_area(area: egui::ScrollArea) -> egui::ScrollArea {
+    use egui::scroll_area::ScrollBarVisibility as V;
+    area.scroll_bar_visibility(if scroll_bars() { V::AlwaysVisible } else { V::AlwaysHidden })
+}
+
+/// The room a panel's scroll bar takes beside its content.
+pub fn bar_room(ui: &egui::Ui) -> f32 {
+    if scroll_bars() { ui.spacing().scroll.allocated_width() } else { 0.0 }
+}
+
+/// Side of an icon button: every icon button, toggle and mark has this square.
+pub const ICON_BOX: f32 = 26.0;
+
+/// The one look of icon buttons: no frame at rest, a frame on hover, the selection's
+/// fill when on (or `fill_on`, with a dark icon). `color` tints the icon when off.
+fn icon_box(ui: &mut egui::Ui, on: bool, icon: &str, color: Option<Color32>, fill_on: Option<Color32>, tip: &str) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(ICON_BOX), Sense::click());
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, tip_name(tip)));
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let hot = r.hovered() || r.has_focus();
+        let (bg, stroke) = if on {
+            match fill_on {
+                Some(f) => (f, Stroke::NONE),
+                None => (v.selection.bg_fill, v.selection.stroke),
+            }
+        } else if r.is_pointer_button_down_on() {
+            (v.widgets.active.weak_bg_fill, v.widgets.active.bg_stroke)
+        } else if hot {
+            (v.widgets.hovered.weak_bg_fill, v.widgets.hovered.bg_stroke)
+        } else {
+            (Color32::TRANSPARENT, Stroke::NONE)
+        };
+        ui.painter().rect(rect, 6, bg, stroke, egui::StrokeKind::Inside);
+        let fg = match (on, fill_on, color) {
+            (true, Some(_), _) => Color32::from_gray(18),
+            (_, _, Some(c)) => c,
+            _ => theme::TEXT,
+        };
+        ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, FontId::proportional(16.0), fg);
+    }
+    let r = r.on_hover_text(tip);
     mark(ui, &format!("button:{}", tip_name(tip)), r.rect);
     r
 }
 
+/// Icon button (Phosphor glyph) with a tooltip.
+pub fn icon_button(ui: &mut egui::Ui, icon: &str, tip: &str) -> egui::Response {
+    icon_box(ui, false, icon, None, None, tip)
+}
+
 /// Toggleable icon button.
 pub fn icon_toggle(ui: &mut egui::Ui, on: bool, icon: &str, tip: &str) -> egui::Response {
-    let r = ui.add(egui::Button::selectable(on, egui::RichText::new(icon).size(16.0))).on_hover_text(tip);
-    mark(ui, &format!("button:{}", tip_name(tip)), r.rect);
-    r
+    icon_box(ui, on, icon, None, None, tip)
 }
 
 /// A tool toggle that also says whether the tool's edit is used on the photo: a short
@@ -774,12 +822,94 @@ pub fn tool_toggle(ui: &mut egui::Ui, on: bool, used: bool, icon: &str, tip: &st
 
 /// A photo-state toggle: the icon in its color, or filled with it when on.
 pub fn mark_toggle(ui: &mut egui::Ui, on: bool, icon: &str, color: Color32, tip: &str) -> egui::Response {
-    let text = egui::RichText::new(icon).size(16.0).strong().color(if on { Color32::from_gray(18) } else { color });
-    let mut b = egui::Button::new(text);
-    if on {
-        b = b.fill(color);
+    icon_box(ui, on, icon, Some(color), Some(color), tip)
+}
+
+/// The gap between two groups of a toolbar: a short thin line with equal room on
+/// both sides.
+pub fn bar_gap(ui: &mut egui::Ui) {
+    ui.add_space(5.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+    ui.painter().line_segment([r.center_top(), r.center_bottom()], Stroke::new(1.0, Color32::from_white_alpha(34)));
+    ui.add_space(5.0);
+}
+
+/// One segment of a `segmented` control.
+pub struct Segment<'a> {
+    pub label: &'a str,
+    pub tip: &'a str,
+    pub on: bool,
+    pub enabled: bool,
+}
+
+impl<'a> Segment<'a> {
+    pub fn new(label: &'a str, tip: &'a str, on: bool) -> Self {
+        Self { label, tip, on, enabled: true }
     }
-    ui.add(b).on_hover_text(tip)
+    pub fn enabled(mut self, e: bool) -> Self {
+        self.enabled = e;
+        self
+    }
+}
+
+/// Natural width of a `segmented` control.
+pub fn segmented_w(ui: &egui::Ui, segs: &[Segment<'_>]) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    segs.iter().map(|s| text_w(ui, s.label, font.clone()) + 2.0 * SEG_PAD).sum()
+}
+
+const SEG_PAD: f32 = 10.0;
+
+/// A row of mutually exclusive choices in one frame; the chosen one is filled. Segments
+/// are as wide as their text, or all as wide as the widest when `width` (the whole
+/// control's, at least its natural one) is given. Returns the clicked segment.
+pub fn segmented(ui: &mut egui::Ui, segs: &[Segment<'_>], width: Option<f32>) -> Option<usize> {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let pad = SEG_PAD;
+    let h = ui.spacing().interact_size.y + 2.0;
+    let natural: Vec<f32> = segs.iter().map(|s| text_w(ui, s.label, font.clone()) + 2.0 * pad).collect();
+    let widths: Vec<f32> = match width {
+        Some(w) => {
+            let each = natural.iter().cloned().fold(0.0, f32::max).max(w / segs.len() as f32);
+            vec![each; segs.len()]
+        }
+        None => natural,
+    };
+    let total: f32 = widths.iter().sum();
+    let base = ui.next_auto_id();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(total, h), Sense::hover());
+    let v = ui.visuals().clone();
+    ui.painter().rect_filled(rect, 6, v.widgets.inactive.weak_bg_fill);
+    let mut clicked = None;
+    let mut x = rect.left();
+    for (i, (s, w)) in segs.iter().zip(&widths).enumerate() {
+        let r = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(*w, h));
+        x += w;
+        let id = base.with(i);
+        let resp = ui.interact(r, id, if s.enabled { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, s.enabled, s.on, s.label));
+        let hot = s.enabled && resp.hovered();
+        let inner = r.shrink(2.0);
+        if s.on {
+            ui.painter().rect(inner, 5, v.selection.bg_fill, v.selection.stroke, egui::StrokeKind::Inside);
+        } else if hot {
+            ui.painter().rect(inner, 5, v.widgets.hovered.weak_bg_fill, Stroke::NONE, egui::StrokeKind::Inside);
+        }
+        let color = if !s.enabled {
+            theme::TEXT_WEAK.gamma_multiply(0.5)
+        } else if s.on || hot {
+            theme::TEXT
+        } else {
+            theme::TEXT_WEAK
+        };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, s.label, font.clone(), color);
+        mark(ui, &format!("button:{}", s.label), r);
+        let resp = if s.tip.is_empty() { resp } else { resp.on_hover_text(s.tip) };
+        if resp.clicked() && !s.on {
+            clicked = Some(i);
+        }
+    }
+    clicked
 }
 
 // ---- Widget map for headless tests (LJOS_UI_DUMP) ----

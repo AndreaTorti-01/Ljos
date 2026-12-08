@@ -13,6 +13,8 @@ pub struct StripOut {
     /// A photo clicked, with the modifiers held.
     pub clicked: Option<(usize, egui::Modifiers)>,
     pub secondary_clicked: Option<usize>,
+    /// Photos on screen still waiting for their thumbnail, in strip order.
+    pub missing: Vec<usize>,
 }
 
 /// Scroll position kept in thumbnails rather than points, so that resizing the strip
@@ -39,16 +41,18 @@ pub fn strip(
 ) -> StripOut {
     let mut out = StripOut::default();
     let gap = ui.spacing().item_spacing;
+    // The scroll bar has its own room beside the thumbnails.
+    let bar = super::widgets::bar_room(ui);
     let (cell, pitch) = if vertical {
-        let w = ui.available_width() - 4.0;
+        let w = ui.available_width() - 4.0 - bar;
         (Vec2::new(w, w / 1.5), w / 1.5 + gap.y)
     } else {
-        let h = ui.available_height() - 6.0;
+        let h = ui.available_height() - 6.0 - bar;
         (Vec2::new(h * 1.5, h), h * 1.5 + gap.x)
     };
     let id = ui.scope_id().with(id_salt).with(vertical);
     let anchor: Option<Anchor> = ui.ctx().data(|d| d.get_temp(id));
-    let mut area = if vertical { egui::ScrollArea::vertical() } else { egui::ScrollArea::horizontal() };
+    let mut area = super::widgets::scroll_area(if vertical { egui::ScrollArea::vertical() } else { egui::ScrollArea::horizontal() });
     area = area.id_salt(id_salt).auto_shrink([false, false]);
     if let Some(a) = anchor
         && (a.pitch - pitch).abs() > 0.01
@@ -76,6 +80,9 @@ pub fn strip(
                     resp.scroll_to_me(Some(egui::Align::Center));
                 }
                 if ui.is_rect_visible(rect) {
+                    if p.thumb.is_none() && !p.thumb_failed {
+                        out.missing.push(i);
+                    }
                     let painter = ui.painter_at(rect);
                     painter.rect_filled(rect, 5.0, if sel { Color32::from_gray(52) } else { Color32::from_gray(30) });
                     let inner = rect.shrink(4.0);

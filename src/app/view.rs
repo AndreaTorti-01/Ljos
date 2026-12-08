@@ -59,6 +59,8 @@ struct Layer {
     rect: [u32; 4],
     quality: Quality,
     filter: wgpu::FilterMode,
+    /// The content generation the layer was rendered for (see `View::epoch`).
+    epoch: u64,
 }
 
 impl Layer {
@@ -136,6 +138,8 @@ struct Quick {
     quality: Quality,
     /// The rectangle asked for (the job's own is clamped to the frame).
     want: [u32; 4],
+    /// The content generation it renders.
+    epoch: u64,
 }
 
 struct HistJob {
@@ -147,6 +151,11 @@ struct HistJob {
 
 pub struct View {
     pub fit: bool,
+    /// Soft proof on a white page: white around the photo, and a zoom below fit
+    /// (`framed`) that leaves a white border.
+    pub proof: bool,
+    /// The zoom that fits the photo inside the white border (soft proof only).
+    pub framed: bool,
     /// Physical screen px per full-resolution image px.
     pub zoom: f32,
     /// Point of the frame (0..1) at the center of the canvas when zoomed.
@@ -167,12 +176,21 @@ pub struct View {
     /// Small whole-frame renders for the histogram (own pool: other sizes than the view).
     hist_renderer: render::Renderer,
     drag: Option<Drag>,
+    /// Content generation: goes up whenever what the canvas should show changes (an
+    /// edit, an overlay, another photo). Only the layers of the newest generation among
+    /// those kept are drawn, so a stale layer never shows next to or over a fresh one.
+    epoch: u64,
+    epoch_key: Option<ContentKey>,
+    /// Since when the newest content doesn't cover the view (older content fills in).
+    partial_since: Option<Instant>,
 }
 
 impl Default for View {
     fn default() -> Self {
         Self {
             fit: true,
+            proof: false,
+            framed: false,
             zoom: 1.0,
             center: Vec2::splat(0.5),
             moved: Instant::now(),
@@ -186,17 +204,50 @@ impl Default for View {
             hist_key: None,
             hist_renderer: render::Renderer::new(),
             drag: None,
+            epoch: 0,
+            epoch_key: None,
+            partial_since: None,
         }
     }
 }
 
+/// Physical px per full-resolution px a view below 100 % is rendered at: the zoom,
+/// rounded down to 1/4096 so that small changes don't re-render, and so that the
+/// render's size never exceeds the canvas at fit.
+fn render_scale(zoom: f32) -> f32 {
+    (zoom.min(1.0) * 4096.0).floor().max(1.0) / 4096.0
+}
+
+/// Share of the canvas's shorter side left white around the photo in a soft proof.
+const PROOF_BORDER: f32 = 0.06;
+
 impl View {
-    /// Back to fit (new photo, crop tool).
+    /// Back to the whole photo (new photo, crop tool, Z from a zoom): fit, or inside
+    /// the white border in a soft proof.
     pub fn reset(&mut self) {
-        self.fit = true;
+        self.fit = !self.proof;
+        self.framed = self.proof;
         self.center = Vec2::splat(0.5);
         self.moved = Instant::now();
         self.drag = None;
+    }
+
+    /// Fit: the photo as large as the canvas allows, no border.
+    pub fn fit(&mut self) {
+        self.reset();
+        self.fit = true;
+        self.framed = false;
+    }
+
+    /// Soft proof on white on or off. Turning it on zooms out to leave a white border;
+    /// turning it off goes back to fit from a zoom that showed the border.
+    pub fn set_proof(&mut self, on: bool) {
+        self.proof = on;
+        if on {
+            self.reset();
+        } else if self.framed || self.zoom < self.fit_zoom {
+            self.fit();
+        }
     }
 
     /// Forgets the renders (library changed).
@@ -231,13 +282,15 @@ impl View {
             self.center = Vec2::splat(0.5);
         }
         self.fit = false;
+        self.framed = false;
         self.zoom = 1.0;
         self.moved = Instant::now();
     }
 
-    /// Fit -> 100 % (around a frame point); any zoom -> fit.
+    /// Fit (or the soft proof's border) -> 100 % (around a frame point); any zoom ->
+    /// back to the whole photo.
     pub fn toggle_fit_100(&mut self, at: Option<Vec2>) {
-        if self.fit {
+        if self.fit || self.framed {
             self.set_100(at);
         } else {
             self.reset();
@@ -315,7 +368,7 @@ impl LjosApp {
         let film = self.film_lut();
         let opts = RenderOpts { scale: ps, quality, target: Target::Display, output: self.display.clone(), overlay: key.overlay, film };
         let job = self.renderer.begin(&self.gpu, src, rs, &opts, self.lens.as_ref(), Some(rect));
-        self.view.quick = Some(Quick { job, src: src.clone(), key: key.clone(), detail, quality, want: rect });
+        self.view.quick = Some(Quick { job, src: src.clone(), key: key.clone(), detail, quality, want: rect, epoch: self.view.epoch });
     }
 
     /// Advances the quick render within the frame budget: a tile is submitted only once
@@ -334,7 +387,7 @@ impl LjosApp {
                 let q = self.view.quick.take().unwrap();
                 let frame = render::output_size(&q.src, &q.job.settings, q.job.opts.scale);
                 let (ps, rect) = (q.job.opts.scale, q.job.rect);
-                self.set_layer(wrs, q.detail, q.job.texture, q.key, ps, frame, rect, q.quality);
+                self.set_layer(wrs, q.detail, q.job.texture, q.key, ps, frame, rect, q.quality, q.epoch);
                 self.ctx.request_repaint();
                 return true;
             }
@@ -358,6 +411,7 @@ impl LjosApp {
         frame: (u32, u32),
         rect: [u32; 4],
         quality: Quality,
+        epoch: u64,
     ) {
         // egui composites in gamma space: it wants the already encoded values as they are.
         let view = tex.create_view(&wgpu::TextureViewDescriptor { usage: Some(wgpu::TextureUsages::TEXTURE_BINDING), ..Default::default() });
@@ -371,7 +425,7 @@ impl LjosApp {
             }
             None => r.register_native_texture(&wrs.device, &view, filter),
         };
-        *slot = Some(Layer { id, _tex: tex, view, key, ps, frame, rect, quality, filter });
+        *slot = Some(Layer { id, _tex: tex, view, key, ps, frame, rect, quality, filter, epoch });
     }
 
     /// Histogram of the photo as edited (crop included, no overlay), from a small
@@ -442,7 +496,11 @@ impl LjosApp {
         let Some(wrs) = frame.wgpu_render_state() else { return };
         let wrs = wrs.clone();
         let ctx = self.ctx.clone();
-        let ps = (self.view.zoom.min(1.0) * 4096.0).round() / 4096.0;
+        if self.view.epoch_key.as_ref() != Some(&key) {
+            self.view.epoch += 1;
+            self.view.epoch_key = Some(key.clone());
+        }
+        let ps = render_scale(self.view.zoom);
         let (zw, zh) = render::output_size(src, rs, ps);
         let want = if self.view.fit {
             [0, 0, zw, zh]
@@ -464,12 +522,17 @@ impl LjosApp {
         let moving = self.view.moved.elapsed() < Duration::from_millis(140);
         let full_now = ps >= 0.999;
 
-        // Leaving fit: the fit render becomes the whole-frame layer underneath.
-        let fit_ps = (self.view.fit_zoom.min(1.0) * 4096.0).round() / 4096.0;
-        if !self.view.fit && self.view.detail.as_ref().is_some_and(|d| d.whole() && d.key.path == key.path && (d.ps - fit_ps).abs() < 1e-6) {
+        // Leaving fit: the fit render becomes the whole-frame layer underneath. The old
+        // layer underneath is dropped, not put on top: it may show an older edit.
+        let fit_ps = render_scale(self.view.fit_zoom);
+        // (In a soft proof the whole-frame render may be the one inside the border.)
+        if !self.view.fit && !self.view.framed && self.view.detail.as_ref().is_some_and(|d| d.whole() && d.key.path == key.path && d.ps <= fit_ps + 1e-6 && (d.ps - ps).abs() > 1e-6) {
             let stale_base = self.view.base.as_ref().is_none_or(|b| b.key != key || !b.whole());
             if stale_base {
-                std::mem::swap(&mut self.view.detail, &mut self.view.base);
+                let old = std::mem::replace(&mut self.view.base, self.view.detail.take());
+                if let Some(l) = old {
+                    wrs.renderer.write().free_texture(&l.id);
+                }
             }
         }
 
@@ -492,6 +555,10 @@ impl LjosApp {
             return;
         }
         let d_content = self.view.detail.as_ref().is_some_and(|d| d.key == key);
+        // Zoomed in, the whole-frame layer underneath shows around the detail while
+        // panning: it is brought up to date (a quick, small render) before the slow
+        // full-quality refinement.
+        let base_stale = !self.view.fit && self.view.base.as_ref().is_none_or(|b| b.key != key || (b.ps - self.view.fit_zoom).abs() > 0.25 * self.view.fit_zoom);
         let d_geom = self.view.detail.as_ref().is_some_and(|d| (d.ps - ps).abs() < 1e-6 && d.covers(want));
         if !(d_content && d_geom) {
             // A view-only change waits for the view to stop moving (the old render is
@@ -509,6 +576,7 @@ impl LjosApp {
             && self.view.detail.as_ref().is_some_and(|d| d.quality == Quality::Fast)
             && !interacting
             && !fast_preview()
+            && !base_stale
             && self.view.job.as_ref().is_none_or(|(j, _, k)| *k != key || j.rect != rect || (j.opts.scale - dps).abs() > 1e-6)
         {
             // Settled: refine to full quality in the background, one tile per frame.
@@ -534,7 +602,9 @@ impl LjosApp {
                 let (job, jsrc, jkey) = self.view.job.take().unwrap();
                 let frame = render::output_size(&jsrc, &job.settings, job.opts.scale);
                 let (ps, rect) = (job.opts.scale, job.rect);
-                self.set_layer(&wrs, true, job.texture, jkey, ps, frame, rect, Quality::Full);
+                // (The job is dropped as soon as the content changes: it is current.)
+                let epoch = self.view.epoch;
+                self.set_layer(&wrs, true, job.texture, jkey, ps, frame, rect, Quality::Full, epoch);
                 self.renderer.pool.clear();
                 ctx.request_repaint();
             } else {
@@ -542,14 +612,16 @@ impl LjosApp {
             }
         }
 
-        // Refresh the whole-frame layer under a zoomed view once things are quiet.
+        // Refresh the whole-frame layer under a zoomed view as soon as the detail shows
+        // the edit (unless a drag is still producing edits): zooming out then finds the
+        // whole photo already up to date. It doesn't depend on the view, so it needn't
+        // wait for the view to stop moving.
         if !self.view.fit
             && self.view.job.is_none()
             && self.view.quick.is_none()
-            && !interacting
-            && !moving
+            && !ctx.input(|i| i.pointer.any_down())
             && d_content
-            && self.view.base.as_ref().is_none_or(|b| b.key != key || (b.ps - self.view.fit_zoom).abs() > 0.25 * self.view.fit_zoom)
+            && base_stale
         {
             let (fw, fh) = render::output_size(src, rs, fit_ps);
             self.start_quick(false, src, rs, &key, fit_ps, [0, 0, fw, fh], Quality::Fast);
@@ -573,7 +645,8 @@ impl LjosApp {
         let avail = ui.available_rect_before_wrap();
         let ppp = ui.ctx().pixels_per_point();
         let resp = ui.allocate_rect(avail, Sense::click_and_drag());
-        ui.painter().rect_filled(avail, 0.0, theme::CANVAS);
+        let proof = self.view.proof && self.current.is_some() && !self.tool.geometric();
+        ui.painter().rect_filled(avail, 0.0, if proof { Color32::WHITE } else { theme::CANVAS });
         if self.opening() {
             // A folder is being read.
             let sp = Rect::from_center_size(avail.center(), Vec2::splat(28.0));
@@ -634,6 +707,7 @@ impl LjosApp {
         self.update_lens(&src);
         if self.tool.geometric() {
             self.view.fit = true;
+            self.view.framed = false;
         }
         let rs = self.display_settings();
         let (w1, h1) = render::output_size(&src, &rs, 1.0);
@@ -645,8 +719,21 @@ impl LjosApp {
             self.view.fit_zoom = fit_zoom;
             self.view.moved = Instant::now();
         }
+        // Soft proof: the photo inside a white border; the zoom may go down to it.
+        let proof_zoom = if self.view.proof {
+            let c = canvas.shrink(PROOF_BORDER * canvas.width().min(canvas.height()));
+            ((c.width() * ppp / w1f).min(c.height() * ppp / h1f)).min(fit_zoom)
+        } else {
+            fit_zoom
+        };
+        if !self.view.proof {
+            self.view.framed = false;
+        }
         if self.view.fit {
             self.view.zoom = fit_zoom;
+            self.view.center = Vec2::splat(0.5);
+        } else if self.view.framed {
+            self.view.zoom = proof_zoom;
             self.view.center = Vec2::splat(0.5);
         }
         let img_size = |z: f32| Vec2::new(w1f, h1f) * z / ppp;
@@ -659,13 +746,14 @@ impl LjosApp {
                 let size0 = img_size(self.view.zoom);
                 let min0 = canvas.center() - self.view.center * size0;
                 let u = (pos - min0) / size0;
-                let z = (self.view.zoom * f).clamp(fit_zoom, 16.0);
-                if z <= fit_zoom * 1.0001 {
+                let z = (self.view.zoom * f).clamp(proof_zoom, 16.0);
+                if z <= proof_zoom * 1.0001 {
                     self.view.reset();
                 } else {
                     let size1 = img_size(z);
                     let min1 = pos - u * size1;
                     self.view.fit = false;
+                    self.view.framed = false;
                     self.view.zoom = z;
                     self.view.center = (canvas.center() - min1) / size1;
                     self.view.moved = Instant::now();
@@ -673,7 +761,14 @@ impl LjosApp {
                 ui.ctx().input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
             }
         }
-        let size = img_size(self.view.zoom);
+        // Below 100 % the render is drawn pixel for pixel: the frame is exactly the
+        // render's size (a fraction of a pixel off would resample it, softly).
+        let size = if self.view.zoom < 1.0 {
+            let (zw, zh) = render::output_size(&src, &rs, render_scale(self.view.zoom));
+            Vec2::new(zw as f32, zh as f32) / ppp
+        } else {
+            img_size(self.view.zoom)
+        };
         self.view.clamp_center(canvas.size(), size);
         let mut min = canvas.center() - self.view.center * size;
         // Whole physical pixels: 1:1 renders stay sharp.
@@ -706,12 +801,49 @@ impl LjosApp {
         let painter = ui.painter_at(avail);
         let nearest = self.view.zoom > 1.0001;
         let wrs = frame.wgpu_render_state().cloned();
+        // The newest content kept is drawn, and only it while it covers the visible part
+        // of the photo: an older edit never shows next to or over a newer one. When it
+        // doesn't (zoomed in, edited, zoomed out before the whole photo was rendered
+        // again), the older whole photo fills in underneath, never a lone rectangle; if
+        // that lasts, the photo dims and a spinner shows until the new render covers it.
+        let screen_rect = |l: &Layer| {
+            let (fw, fh) = (l.frame.0 as f32, l.frame.1 as f32);
+            Rect::from_min_size(
+                img.min + Vec2::new(l.rect[0] as f32 / fw * img.width(), l.rect[1] as f32 / fh * img.height()),
+                Vec2::new(l.rect[2] as f32 / fw * img.width(), l.rect[3] as f32 / fh * img.height()),
+            )
+        };
+        let usable = |l: &Layer, detail: bool| l.key.path == path && (detail || l.whole());
+        let newest = [(&self.view.base, false), (&self.view.detail, true)]
+            .into_iter()
+            .filter_map(|(l, d)| l.as_ref().filter(|l| usable(l, d)))
+            .max_by_key(|l| l.epoch)
+            .map(|l| l.key.clone());
+        let vis = canvas.intersect(img);
+        let covered = [(&self.view.base, false), (&self.view.detail, true)]
+            .into_iter()
+            .filter_map(|(l, d)| l.as_ref().filter(|l| usable(l, d) && newest.as_ref() == Some(&l.key)))
+            .any(|l| screen_rect(l).expand(0.5).contains_rect(vis));
+        let partial = if covered {
+            self.view.partial_since = None;
+            false
+        } else {
+            let since = *self.view.partial_since.get_or_insert_with(Instant::now);
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            since.elapsed() > Duration::from_millis(200)
+        };
+        let dim = ui.ctx().animate_bool_with_time(egui::Id::unique("canvas dim"), partial, 0.15);
+        let tint = Color32::from_gray((255.0 - 85.0 * dim).round() as u8);
         for detail in [false, true] {
             let slot = if detail { &mut self.view.detail } else { &mut self.view.base };
             let Some(l) = slot else { continue };
             // The whole-frame layer stays underneath at any zoom: zooming out never
             // shows only the piece that was rendered for the zoomed view.
-            if l.key.path != path || (!detail && !l.whole()) {
+            if !usable(l, detail) || (covered && newest.as_ref() != Some(&l.key)) {
+                continue;
+            }
+            // An older detail never goes over the newest whole photo.
+            if !covered && detail && newest.as_ref() != Some(&l.key) {
                 continue;
             }
             let filter = if nearest && detail && l.ps >= 0.999 { wgpu::FilterMode::Nearest } else { wgpu::FilterMode::Linear };
@@ -721,12 +853,12 @@ impl LjosApp {
                 wrs.renderer.write().update_egui_texture_from_wgpu_texture(&wrs.device, &l.view, filter, l.id);
                 l.filter = filter;
             }
-            let (fw, fh) = (l.frame.0 as f32, l.frame.1 as f32);
-            let r = Rect::from_min_size(
-                img.min + Vec2::new(l.rect[0] as f32 / fw * img.width(), l.rect[1] as f32 / fh * img.height()),
-                Vec2::new(l.rect[2] as f32 / fw * img.width(), l.rect[3] as f32 / fh * img.height()),
-            );
-            painter.image(l.id, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            let r = screen_rect(l);
+            painter.image(l.id, r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+        }
+        if partial {
+            let sp = Rect::from_center_size(canvas.center(), Vec2::splat(28.0));
+            ui.put(sp, egui::Spinner::new().size(28.0).color(theme::ACCENT));
         }
         if self.view.detail.as_ref().is_none_or(|d| d.key.path != path) {
             return;
@@ -782,7 +914,8 @@ impl LjosApp {
             Tool::None => {
                 let mask_hit = self.mask_overlay(ui, &resp, &painter, &map, ow, oh);
                 if !mask_hit {
-                    if !self.view.fit && resp.hovered() {
+                    let pannable = size.x > canvas.width() + 0.5 || size.y > canvas.height() + 0.5;
+                    if pannable && resp.hovered() {
                         ui.ctx().set_cursor_icon(if resp.dragged() { CursorIcon::Grabbing } else { CursorIcon::Grab });
                     }
                     // Click: fit <-> 100 % around the clicked point; drag pans.
@@ -792,7 +925,7 @@ impl LjosApp {
                         let u = (pos - img.min) / img.size();
                         self.view.toggle_fit_100(Some(Vec2::new(u.x.clamp(0.0, 1.0), u.y.clamp(0.0, 1.0))));
                     }
-                    if resp.drag_started() && !self.view.fit {
+                    if resp.drag_started() && pannable {
                         self.view.drag = Some(Drag::Pan);
                     }
                     if matches!(self.view.drag, Some(Drag::Pan)) && resp.dragged() {
@@ -1142,7 +1275,7 @@ impl LjosApp {
         let rect = px_rect(u, fw, fh, 0.0);
         let linear = crate::color::OutputTransform {
             matrix: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
-            trc_lut: (0..crate::color::TRC_LUT_SIZE).map(|i| i as f32 / (crate::color::TRC_LUT_SIZE - 1) as f32).collect(),
+            trc_lut: (0..crate::color::TRC_LUT_SIZE).map(crate::color::lut_linear).collect(),
             icc: Vec::new(),
             name: "linear ProPhoto".into(),
         };
