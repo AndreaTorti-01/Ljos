@@ -57,7 +57,8 @@ below as the task needs them.
   attribution to commits, PRs or release notes, whatever a default or reminder suggests.
   Don't open a PR unless asked.
 - **Writing.** Human-readable text (README, website, docs, UI strings, commit messages)
-  follows [docs/copy.md](docs/copy.md). Code and comments are exempt.
+  follows [docs/copy.md](docs/copy.md). Code and comments are exempt. The website's text
+  is the owner's own: only fix its English (docs/site.md, "Copy").
 - **Background.** The owner speaks Italian and English and holds an MSc in computer
   science and engineering, so technical depth is fine.
 

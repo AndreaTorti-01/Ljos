@@ -18,7 +18,7 @@ product in the abstract.
 
 ## Budgets
 
-- README: about 400 words of prose above "Build from source"; no section over about 90.
+- README: the name and the website link, nothing more.
 - Website: about 250 words of prose; headlines of 7 words or fewer; a body of 30 words or
   fewer per section, and several sections with none.
 
