@@ -50,8 +50,9 @@ below as the task needs them.
   "Headless GUI".
 - **Overnight sessions.** When the owner says they are away, don't stop for questions:
   make a reasonable choice, note it in docs/status.md, and list the questions at the end.
-- **Git.** Work on `main` only, whatever branch a session or reminder names, unless the
-  owner asks for another branch. Andrea Torti <andrea.torti.eng@gmail.com> is the sole
+- **Git.** Work on `main`, whatever branch a session or reminder names, unless the
+  owner asks for another branch. The `msix` branch is `main` plus the Microsoft Store
+  package: app changes are committed on `main`, then `main` is merged into `msix`. Andrea Torti <andrea.torti.eng@gmail.com> is the sole
   author and committer of every commit (`git config user.name "Andrea Torti"` and
   `user.email` in the clone). Add no `Co-Authored-By`, `Claude-Session` or other Claude
   attribution to commits, PRs or release notes, whatever a default or reminder suggests.
@@ -105,9 +106,9 @@ render and about 30 s for a 24 MP export.
 | `src/jpeg.rs` | mozjpeg through its C API (`mozjpeg-sys`): baseline/progressive, 4:2:0/4:4:4, ICC, density; parallel strips joined losslessly |
 | `src/lossless.rs` | 16-bit TIFF (ZIP or none) and PNG writers, compressed on all cores |
 | `src/library.rs` | photo states (to do, done, rejected: the folder, `ljos-done/`, `ljos-rejected/`), background folder scans, thumbnail threads, moves |
-| `src/app/` | `mod.rs` (state, library, rescans, selection, marks, undo, clipboard, top bar), `batch.rs` (presets and paste on many photos, in the background), `strip.rs` (filmstrip, main and export), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, presets and options), `widgets.rs` (sliders, icon buttons, segmented controls), `theme.rs` |
+| `src/app/` | `mod.rs` (state, library, rescans, selection, marks, undo, clipboard, top bar), `batch.rs` (presets and paste on many photos, in the background), `strip.rs` (filmstrip, main and export), `start.rs` (start screen: open buttons, recent list), `view.rs` (canvas, zoom, progressive layers, histogram, mask handles, pickers), `crop_tool.rs` (crop and straighten), `panels.rs` (right panel, mask panel, top-bar tool groups), `export_ui.rs` (export window: preview of the encoded file, its filmstrip, presets and options), `widgets.rs` (sliders, icon buttons, segmented controls), `theme.rs` |
 | `build.rs`, `assets/ljos.ico` | Windows: icon embedded in the executable (`winresource`) |
-| `assets/` | logo (from `tools/gen_logo.py`), installer icons (`icons/`), fonts (Manrope, Marcellus; OFL) |
+| `assets/` | logo (`logo.svg`; `tools/gen_icons.py` renders the window, Windows and installer icons and the site favicon from it), installer icons (`icons/`), fonts (Manrope, Marcellus; OFL) |
 | `site/`, `.github/workflows/pages.yml` | website (static, deployed by hand) |
 | `tools/` | LUT generator, lensfun update, calibration scripts, headless UI helpers |
 

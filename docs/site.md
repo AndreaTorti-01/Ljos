@@ -33,8 +33,9 @@ owner's wording and tone. This page is exempt from the voice and budget rules in
 ## Images
 
 `editor-porsche-<w>.webp` at 1280, 1920 and 2559 px: the owner's own screenshot of Ljós
-editing the Porsche in Osaka with Gold 200, 2559×1439, sRGB. Used as is, not retouched
-(the plates in the filmstrip are too small to read). Lanczos resize in Pillow, WebP
+editing the Porsche in Osaka with Gold 200, 2559×1439, converted from the owner's
+monitor profile (MAG 271QPX E2 SDR) to sRGB.
+Not retouched (the plates in the filmstrip are too small to read). Lanczos resize in Pillow, WebP
 quality 90, method 6, no metadata. The `srcset` lets the browser pick, and `width` and
 `height` reserve the space.
 

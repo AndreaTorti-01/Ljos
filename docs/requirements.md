@@ -250,3 +250,12 @@ The owner asked for these (several were first-session proposals):
 - **Geometry reset** in the top bar also clears the perspective.
 - **Selection count** only when more than one photo is selected.
 - **Clipping display:** clearly visible when the histogram's clipping views are on.
+
+## Added in the fourteenth session
+
+- **Start screen:** the recently opened files and folders, newest first, next to two
+  modest buttons in the middle (open a folder, open files); something that no longer
+  exists is handled. No logo.
+- **Crop and straighten:** no flicker while panel settings change.
+- **Export window:** smooth on low-power machines (MacBook Air M1) while it processes.
+- **Logo:** the new lion everywhere, the Store package and the installers alike.

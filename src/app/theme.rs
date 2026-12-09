@@ -1,5 +1,5 @@
 //! Look of the application: fonts (Manrope for the interface, Marcellus for the
-//! wordmark, Phosphor icons), colors, and the lion logo.
+//! wordmark, Phosphor icons), colors, and the window icon.
 
 use std::sync::Arc;
 
@@ -88,14 +88,6 @@ pub fn setup(ctx: &egui::Context) {
         v.menu_corner_radius = egui::CornerRadius::same(8);
         v.slider_trailing_fill = true;
     });
-}
-
-/// The logo as an egui texture (with mipmaps, it is shown small).
-pub fn logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let img = image::load_from_memory(LOGO_PNG).ok()?.to_rgba8();
-    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-    let opts = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
-    Some(ctx.load_texture("logo", ci, opts))
 }
 
 /// Window icon from the logo.

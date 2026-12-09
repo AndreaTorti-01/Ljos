@@ -65,7 +65,7 @@ Requested by the owner (several were session-1 proposals):
   sharpening mask, HSL range, mask).
 - **Export:** dialog behind a top-bar button, JPEG 4:2:0 by default (progressive,
   optimized), file-size estimate.
-- **Branding:** lion-of-light logo (`tools/gen_logo.py`, `assets/`), Manrope and Marcellus
+- **Branding:** lion logo (`assets/logo.svg`, icons from `tools/gen_icons.py`), Manrope and Marcellus
   fonts (OFL), Phosphor icons, less text (no render time, no status bar).
 
 ## Done (session 4, 2026-12)
@@ -438,6 +438,25 @@ Requested by the owner (requirements.md, fifth session):
   the border while the proof is on.
 - **To check:** Deflate TIFF in Windows Photos.
 
+## Done (session 14, 2026-12)
+
+- **Start screen:** "Open a folder" and "Open raw files" in the middle of the window,
+  and below them what was opened before, newest first (10 entries, kept in the
+  preferences). Files opened together are one entry. An entry whose folder or photos
+  are gone shows "Not found" and opens nothing; a photo moved to `ljos-done/` or
+  `ljos-rejected/` since still counts. The × on a row removes it. No logo.
+- **Crop and straighten no longer flicker** while a slider moves: the last render with
+  the same frame stays on screen until the new one is ready (it waited behind a
+  spinner).
+- **Export window stays responsive while it works:** the export and its preview sent
+  every tile to the GPU at once, so the window's own frames waited behind the whole
+  render; now one tile at a time, as in the editor. Their CPU work (decode, encode,
+  downscale) and batch presets run on all cores but one (`ljos::in_background`).
+  Not measured on the MacBook Air M1 that showed it.
+- **New logo** (the lion in profile, flat, mane in yellows): `assets/logo.svg`, the
+  window icon, `ljos.ico`, the installer icons, the site's favicon and the MSIX tiles.
+  The old generator and the drafts are gone.
+
 ## Known issues / next technical work
 
 - **Speckles on lavapipe:** demosaicing a 24 MP photo again takes seconds there, and
@@ -601,8 +620,12 @@ Requested by the owner (requirements.md, fifth session):
   (no administrator rights), an ad hoc signed `.app` in a `.dmg` for macOS arm64, and a
   `.deb` and an AppImage for Linux x86_64. The release notes say how to get past each
   system's first-launch warning. With "replace" it deletes a release of the same tag
-  first and moves the tag. The installer icons in `assets/icons/` are `assets/logo.svg`
-  rendered at 1024 px and scaled down.
+  first and moves the tag. The installer icons in `assets/icons/` are rendered from
+  `assets/logo.svg` by `tools/gen_icons.py`.
+- **Two branches:** `main` holds the app and builds these installers; `msix` is `main`
+  plus the Microsoft Store package (its workflow, manifest and listing), and builds only
+  that. The Store's MSIX is unsigned (the Store signs it), so it can't replace the
+  Windows installer for downloads from GitHub.
 - **README** is only the name and the website link; the website is the project's page.
   Third-party credits are in `NOTICE.md`.
 

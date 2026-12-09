@@ -1165,7 +1165,7 @@ impl ExportUi {
         // The previewed file is only good for these options.
         let ready = ready.filter(|r| r.enc == encoding(&opts));
         let (d2, c2, ctx) = (done.clone(), cancel.clone(), ctx.clone());
-        std::thread::spawn(move || {
+        std::thread::spawn(move || crate::in_background(move || {
             let mut renderer = Renderer::new();
             let output = Arc::new(OutputTransform::standard(opts.space));
             for (p, t) in paths.iter().zip(&targets) {
@@ -1185,7 +1185,7 @@ impl ExportUi {
             }
             d2.store(total, Ordering::Relaxed);
             ctx.request_repaint();
-        });
+        }));
         self.job = Some(Job { total, done, cancel, errors: erx });
     }
 }
@@ -1335,7 +1335,7 @@ fn spawn_worker(gpu: Gpu, ctx: egui::Context) -> (mpsc::Sender<ToWorker>, mpsc::
     let (otx, orx) = mpsc::channel::<FromWorker>();
     std::thread::Builder::new()
         .name("export preview".into())
-        .spawn(move || {
+        .spawn(move || crate::in_background(move || {
             let mut renderer = Renderer::new();
             // The photo opened from disk (not the one being edited), the last render and
             // the last file.
@@ -1431,7 +1431,7 @@ fn spawn_worker(gpu: Gpu, ctx: egui::Context) -> (mpsc::Sender<ToWorker>, mpsc::
                     ctx.request_repaint();
                 }
             }
-        })
+        }))
         .expect("export preview thread");
     (tx, orx)
 }
