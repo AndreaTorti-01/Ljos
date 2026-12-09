@@ -30,6 +30,10 @@ The owner writes every word, in first person. Claude only fixes the English and 
 owner's wording and tone. This page is exempt from the voice and budget rules in
 [copy.md](copy.md) where they clash with the owner's text.
 
+The header ends with Microsoft's own "Download from the Microsoft Store" badge
+(`get.microsoft.com/images/en-us dark.svg`, the one for light pages), linking to Store ID
+9MWHJLJP70GZ; 36 px tall, 30 px on phones.
+
 ## Images
 
 `editor-porsche-<w>.webp` at 1280, 1920 and 2559 px: the owner's own screenshot of Ljós
