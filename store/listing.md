@@ -6,38 +6,47 @@ and features are plain text: no HTML, URLs or hand-typed bullets.
 
 ## Short description
 
-Optional, up to 1,000 characters; some views show only the first 270. Without it, the
-Store shows the description's first paragraph.
-
-<!-- write here -->
+Ljós is a raw photo editor with built-in film stock emulation.
 
 ## Description
 
-Required, up to 10,000 characters.
+Ljós decodes the most common raw formats and lets you crop, straighten, adjust and mask your photos.
 
-<!-- write here -->
+I designed it to be simple for beginners while giving professionals every control they need, all in one clean, consistent and beautiful interface.
+
+I added simple but effective tools to edit and export photos in batches. They work with your system's own folders, so your work is always saved and you can pick it up again at any time.
+
+Finally, export comes with sensible defaults and a preview, so you can judge the quality yourself.
+
+Color management is built in, so Ljós is fit for professional work too, as long as your monitor is calibrated. On Windows, Spectrum, another free program of mine, can help you with that.
 
 ## What's new in this version
 
-Up to 1,500 characters.
 
-<!-- write here -->
 
 ## Product features
 
-Up to 20, each up to 200 characters. One per line.
+Up to 20, each up to 200 characters, one per field. Partner Center adds the bullets.
 
-<!-- write here -->
+- Opens most raw photo formats
+- Easy to use but packed full of features
+- Sensible defaults, giving you the best starting point
+- Multiple export options
+- Accurate preview and color management for professional work
+- Photo management integrated with your OS
+- Film stock emulation
 
 ## Screenshots
 
-Required: 1–10 PNGs, at least 1366 × 768, up to 3840 × 2160, 50 MB each. Put them in
+Required: 1–10 PNGs, at least 1366 × 768, up to 3840 × 2160, 50 MB each. They are in
 [screenshots/](screenshots/) as `01.png`, `02.png` and so on, in Store order. Each one
 may have a caption of up to 200 characters:
 
 | File | Caption |
 |---|---|
 | 01.png | |
+| 02.png | |
+| 03.png | |
 
 ## Store logo
 
@@ -46,17 +55,27 @@ may have a caption of up to 200 characters:
 
 ## Search terms
 
-<!-- write here -->
+Up to 7, each up to 40 characters, 21 words in all.
+
+- raw photo editor
+- raw converter
+- photo editing
+- film emulation
+- color grading
+- NEF CR2 ARW DNG
+- batch photo export
 
 ## Copyright and trademark info
 
-<!-- write here -->
+Up to 200 characters.
+
+© 2026 Andrea Torti
 
 ## Additional license terms
 
-Ljós is GPL-3.0-or-later: link the license or paste its name here.
+Empty means Microsoft's standard license terms. A single URL shows as a link.
 
-<!-- write here -->
+https://github.com/AndreaTorti-01/Ljos/blob/main/LICENSE
 
 ## Properties
 

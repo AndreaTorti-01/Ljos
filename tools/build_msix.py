@@ -3,7 +3,7 @@
 Store signs it) and target/msix/store-tile-300.png for the listing.
 
     pip install resvg-py pillow
-    python tools/build_msix.py [--no-build] [--logo assets/logo-drafts/flat.svg]
+    python tools/build_msix.py [--no-build] [--logo other.svg]
 
 Needs the Windows SDK (makeappx, makepri). The identity comes from Partner Center,
 Product identity, through the environment: MSIX_IDENTITY_NAME, MSIX_PUBLISHER (the
