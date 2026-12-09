@@ -662,23 +662,7 @@ impl LjosApp {
             return;
         }
         if self.current.is_none() {
-            let p = ui.painter();
-            if let Some(l) = &self.logo {
-                let r = Rect::from_center_size(avail.center() - Vec2::new(0.0, 40.0), Vec2::splat(120.0));
-                p.image(l.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::from_white_alpha(200));
-            }
-            p.text(
-                avail.center() + Vec2::new(0.0, 50.0),
-                egui::Align2::CENTER_CENTER,
-                format!("{}  Open a folder of raw photos", egui_phosphor::regular::FOLDER_OPEN),
-                egui::FontId::proportional(15.0),
-                theme::TEXT_WEAK,
-            );
-            if resp.clicked()
-                && let Some(d) = rfd::FileDialog::new().pick_folder()
-            {
-                self.open(&[d]);
-            }
+            self.start_screen(ui, avail);
             return;
         }
         let path = self.current_path().unwrap();
@@ -782,7 +766,10 @@ impl LjosApp {
         // Crop and straighten: the tool draws the whole photo turned under an upright
         // crop (no re-render while turning) and edits the geometry.
         if self.tool.geometric() {
-            let layer = self.view.detail.as_ref().filter(|d| d.key == key && d.whole()).map(|d| d.id);
+            // The last whole render of this photo with the same geometry stands in while
+            // an edit renders: only a change of frame needs the spinner.
+            let same_frame = |d: &&Layer| d.whole() && d.key.path == key.path && d.key.settings.geometry == rs.geometry;
+            let layer = self.view.detail.as_ref().filter(same_frame).map(|d| d.id);
             match layer {
                 Some(id) => {
                     let (ow, oh) = src.oriented_size(self.settings.geometry.quarter_turns);

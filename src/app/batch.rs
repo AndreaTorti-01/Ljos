@@ -71,7 +71,7 @@ pub fn start(gpu: Gpu, op: Op, paths: Vec<PathBuf>, ctx: eframe::egui::Context) 
         let (done, cancel) = (done.clone(), cancel.clone());
         std::thread::Builder::new()
             .name("batch".into())
-            .spawn(move || {
+            .spawn(move || crate::in_background(move || {
                 for path in paths {
                     if cancel.load(Ordering::Relaxed) {
                         done.store(total, Ordering::Relaxed);
@@ -86,7 +86,7 @@ pub fn start(gpu: Gpu, op: Op, paths: Vec<PathBuf>, ctx: eframe::egui::Context) 
                     ctx.request_repaint();
                 }
                 ctx.request_repaint();
-            })
+            }))
             .expect("spawn batch thread");
     }
     Job { label, total, done, cancel, rx }

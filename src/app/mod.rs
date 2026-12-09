@@ -4,6 +4,7 @@ mod batch;
 mod crop_tool;
 mod export_ui;
 mod panels;
+mod start;
 mod strip;
 mod theme;
 mod view;
@@ -47,6 +48,8 @@ pub struct Prefs {
     pub export_strip_left: Option<bool>,
     /// Scroll bars of the panels and filmstrips: always shown, or never.
     pub scroll_bars: bool,
+    /// What was opened (folders and files opened together), newest first.
+    pub recent: Vec<Vec<PathBuf>>,
 }
 
 /// Filmstrip size limits: small enough to recognize a photo, large enough to compare a
@@ -56,7 +59,7 @@ const FILMSTRIP_W: (f32, f32) = (100.0, 360.0);
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { export: ExportOptions::default(), filmstrip_left: true, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None, scroll_bars: true }
+        Self { export: ExportOptions::default(), filmstrip_left: true, ui_zoom: 1.0, filmstrip_h: 124.0, filmstrip_w: 150.0, export_strip_left: None, scroll_bars: true, recent: Vec::new() }
     }
 }
 
@@ -265,7 +268,7 @@ pub struct LjosApp {
     status: String,
     status_time: Instant,
     export: export_ui::ExportUi,
-    logo: Option<egui::TextureHandle>,
+    recent_check: start::RecentCheck,
     /// The monitor profile in use, for the top bar's indicator.
     monitor: Monitor,
     grain: egui::TextureHandle,
@@ -410,7 +413,7 @@ impl LjosApp {
             status,
             status_time: Instant::now(),
             export: export_ui::ExportUi::new(gpu),
-            logo: theme::logo_texture(&ctx),
+            recent_check: start::RecentCheck::default(),
             monitor,
             grain: theme::grain_texture(&ctx),
             ctx,
@@ -462,6 +465,7 @@ impl LjosApp {
                     if paths.is_empty() {
                         self.set_status("No raw photos there");
                     } else {
+                        self.add_recent(&scope);
                         self.replace_library(scope, paths);
                     }
                 }

@@ -245,7 +245,16 @@ pub fn render_image(
     let scale = if long_edge == 0 || long_edge >= long { 1.0 } else { long_edge as f32 / long as f32 };
     let opts = RenderOpts { scale, quality: Quality::Full, target: Target::Export, output, overlay: (0, 0), film };
     let mut job = renderer.begin(gpu, src, s, &opts, lens, None);
-    while !renderer.step(gpu, src, &mut job) {
+    // One tile on the GPU at a time: the UI's frames go to the same queue, and with the
+    // whole export queued ahead of them the interface would freeze until it is done.
+    loop {
+        let done = renderer.step(gpu, src, &mut job);
+        if let Some(i) = job.submitted.clone() {
+            let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(i), timeout: None });
+        }
+        if done {
+            break;
+        }
         if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
             renderer.pool.clear();
             return Err(Cancelled.into());

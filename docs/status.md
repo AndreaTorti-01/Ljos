@@ -65,7 +65,7 @@ Requested by the owner (several were session-1 proposals):
   sharpening mask, HSL range, mask).
 - **Export:** dialog behind a top-bar button, JPEG 4:2:0 by default (progressive,
   optimized), file-size estimate.
-- **Branding:** lion-of-light logo (`tools/gen_logo.py`, `assets/`), Manrope and Marcellus
+- **Branding:** lion logo (`assets/logo.svg`, icons from `tools/gen_icons.py`), Manrope and Marcellus
   fonts (OFL), Phosphor icons, less text (no render time, no status bar).
 
 ## Done (session 4, 2026-12)
@@ -438,6 +438,25 @@ Requested by the owner (requirements.md, fifth session):
   the border while the proof is on.
 - **To check:** Deflate TIFF in Windows Photos.
 
+## Done (session 14, 2026-12)
+
+- **Start screen:** "Open a folder" and "Open raw files" in the middle of the window,
+  and below them what was opened before, newest first (10 entries, kept in the
+  preferences). Files opened together are one entry. An entry whose folder or photos
+  are gone shows "Not found" and opens nothing; a photo moved to `ljos-done/` or
+  `ljos-rejected/` since still counts. The × on a row removes it. No logo.
+- **Crop and straighten no longer flicker** while a slider moves: the last render with
+  the same frame stays on screen until the new one is ready (it waited behind a
+  spinner).
+- **Export window stays responsive while it works:** the export and its preview sent
+  every tile to the GPU at once, so the window's own frames waited behind the whole
+  render; now one tile at a time, as in the editor. Their CPU work (decode, encode,
+  downscale) and batch presets run on all cores but one (`ljos::in_background`).
+  Not measured on the MacBook Air M1 that showed it.
+- **New logo** (the lion in profile, flat, mane in yellows): `assets/logo.svg`, the
+  window icon, `ljos.ico`, the installer icons, the site's favicon and the MSIX tiles.
+  The old generator and the drafts are gone.
+
 ## Known issues / next technical work
 
 - **Speckles on lavapipe:** demosaicing a 24 MP photo again takes seconds there, and
@@ -599,20 +618,20 @@ Requested by the owner (requirements.md, fifth session):
     (plain grey world turned foliage scenes magenta).
 - **Releases (branch `msix`)**: this branch builds only the Microsoft Store package; the
   installers for every system are built on `main`. `tools/build_msix.py` builds the
-  release binary, renders the tile and taskbar icons from a logo SVG (resvg-py), fills
-  `packaging/msix/AppxManifest.xml`, makes `resources.pri` and packs
+  release binary, renders the tile and taskbar icons from `assets/logo.svg` (resvg-py),
+  fills `packaging/msix/AppxManifest.xml`, makes `resources.pri` and packs
   `target/msix/ljos-<version>-x64.msix` with the Windows SDK, plus
   `store-tile-300.png` for the listing. The package is unsigned, since the Store signs
   it, and full trust (`runFullTrust`). Its version is `Cargo.toml`'s with a fourth part
   of 0, which the Store reserves. The `MSIX` workflow runs on a tag `msix-<version>` or
-  by hand. It reads the identity from the repository variables `MSIX_IDENTITY_NAME`,
-  `MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY_NAME` (Partner Center, Product identity)
-  and publishes the package as a release with that tag. The Store listing text and
-  screenshots are in `store/`.
-- **Logo candidates** in `assets/logo-drafts/` (`tools/gen_logo_drafts.py`): the lion in
-  profile, its mane one swoosh thinning into a light trail, flat in muted yellows and
-  browns. `build_msix.py --logo <svg>` packs any of them; the default is still
-  `assets/logo.svg`.
+  by hand, with the identity from Partner Center (Product identity) written in it, and
+  publishes the package as a release with that tag. The Store listing text and
+  screenshots are in `store/`. Store ID 9MWHJLJP70GZ
+  (https://apps.microsoft.com/detail/9MWHJLJP70GZ).
+- **Two branches:** `main` holds the app and builds the installers for every system;
+  `msix` is `main` plus the Store package (its workflow, manifest and listing), and
+  builds only that. The Store's MSIX is unsigned (the Store signs it), so it can't
+  replace the Windows installer for downloads from GitHub.
 - **README** is only the name and the website link; the website is the project's page.
   Third-party credits are in `NOTICE.md`.
 
