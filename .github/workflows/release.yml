@@ -161,9 +161,20 @@ jobs:
             --title "Ljós $VERSION" \
             --notes-file - \
             --generate-notes $flags <<'EOF'
-          The installers aren't signed, so each system warns you once:
+          The installers aren't signed by Microsoft or Apple, so the first launch shows a warning. Once past it, it doesn't come back.
 
-          - Windows: at "Windows protected your PC", choose More info, then Run anyway. Ljós installs for your user only and asks for no administrator rights.
-          - macOS on Apple Silicon: open the disk image and drag Ljós to Applications. macOS blocks the first launch. Open System Settings, then Privacy & Security, and choose Open Anyway. Or run `xattr -dr com.apple.quarantine /Applications/Ljós.app` once.
-          - Linux: install the `.deb` on Debian or Ubuntu, or run `chmod +x` on the AppImage and start it.
+          **Windows:** "Windows protected your PC"
+          Click **More info**, then **Run anyway**. Ljós installs for your user only, without administrator rights.
+
+          **macOS (Apple Silicon):** "“Ljós” Not Opened", or "Apple cannot check it for malicious software"
+          1. Open the `.dmg` and drag Ljós to Applications.
+          2. Open Ljós. At the warning, click **Done**, not Move to Trash.
+          3. Go to **System Settings → Privacy & Security**, scroll down, click **Open Anyway** next to Ljós, and enter your password.
+
+          If macOS says Ljós "is damaged", run this once in Terminal instead:
+          `xattr -dr com.apple.quarantine /Applications/Ljós.app`
+
+          **Linux:** no warning.
+          `.deb`: `sudo apt install ./ljos-*-linux-amd64.deb`
+          AppImage: `chmod +x ljos-*.AppImage`, then open it.
           EOF

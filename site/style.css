@@ -36,6 +36,9 @@ a { color: inherit; }
 .name { font-size: 1.6rem; font-weight: 500; line-height: 1.2; margin-right: .25rem; }
 .top a { font-size: 1.05rem; font-style: italic; color: var(--dim); text-decoration: none; transition: color .15s; }
 .top a:hover, .top a:focus-visible { color: var(--ink); text-decoration: underline; text-underline-offset: .25em; }
+.top .store { margin-left: auto; align-self: center; display: inline-flex; border-radius: 6px; }
+.top .store img { height: 36px; width: auto; }
+.top .store:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 .photo {
   display: block; width: 100%; max-width: var(--col); height: auto; margin-bottom: 1.5rem;
@@ -51,4 +54,6 @@ a { color: inherit; }
 @media (max-width: 480px) {
   body { font-size: 1.125rem; }
   .name { font-size: 1.4rem; }
+  .top { gap: .9rem; flex-wrap: wrap; }
+  .top .store img { height: 30px; }
 }
