@@ -1,0 +1,102 @@
+name: MSIX
+
+# Builds the Microsoft Store package and publishes it as a GitHub release tagged
+# msix-<version>. Pushing a tag such as msix-1.0.1 runs it, and so does running it by
+# hand with a version. The version must match Cargo.toml.
+#
+# The package identity comes from Partner Center, Product identity, stored as repository
+# variables: MSIX_IDENTITY_NAME, MSIX_PUBLISHER (CN=...) and MSIX_PUBLISHER_DISPLAY_NAME.
+on:
+  push:
+    tags:
+      - "msix-[0-9]+.[0-9]+.[0-9]+"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (for example 1.0.1); the release is tagged msix-<version>
+        required: true
+      replace:
+        description: Replace a release with the same tag (moves the tag to this commit)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: msix
+  cancel-in-progress: false
+
+jobs:
+  msix:
+    name: Build and publish the MSIX
+    runs-on: windows-latest
+    env:
+      MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Work out the version
+        shell: bash
+        run: |
+          v="${{ inputs.version }}"
+          [ -n "$v" ] || v="${GITHUB_REF_NAME#msix-}"
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$crate" != "$v" ]; then
+            echo "::error::Version $v does not match Cargo.toml version $crate"
+            exit 1
+          fi
+          for k in MSIX_IDENTITY_NAME MSIX_PUBLISHER MSIX_PUBLISHER_DISPLAY_NAME; do
+            if [ -z "${!k}" ]; then
+              echo "::error::Repository variable $k is not set (Partner Center, Product identity)"
+              exit 1
+            fi
+          done
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+          echo "TAG=msix-$v" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache the build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install NASM
+        run: choco install nasm --no-progress -y && echo "C:\Program Files\NASM" >> $env:GITHUB_PATH
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the icon renderer
+        run: pip install resvg-py pillow
+
+      - name: Build the package
+        run: python tools/build_msix.py
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: msix
+          path: |
+            target/msix/*.msix
+            target/msix/store-tile-300.png
+
+      - name: Create the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "${{ inputs.replace }}" = "true" ] && gh release view "$TAG" --repo "$REPO" > /dev/null 2>&1; then
+            gh release delete "$TAG" --repo "$REPO" --cleanup-tag --yes
+          fi
+          gh release create "$TAG" target/msix/*.msix target/msix/store-tile-300.png \
+            --repo "$REPO" \
+            --target "${{ github.sha }}" \
+            --title "Ljós $VERSION for the Microsoft Store" \
+            --notes "The package for Partner Center. It is unsigned: the Store signs it, so Windows won't install it from here."

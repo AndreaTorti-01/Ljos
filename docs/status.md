@@ -505,6 +505,8 @@ Requested by the owner (requirements.md, fifth session):
 - X-Trans demosaic for Fujifilm
 - writing crop/orientation to `crs:`/`tiff:Orientation`, so Lightroom sees the crop
 - moving paired JPEGs along with rejected raws
+- MSIX: file type associations for raw files (Open with Ljós) and an app execution alias,
+  so `ljos render` works from a terminal when installed from the Store
 
 ## Questions for the owner
 
@@ -595,14 +597,22 @@ Requested by the owner (requirements.md, fifth session):
     `.xmp` starts from its edits and rating (the `.xmp` itself is never written).
   - Auto white balance: near-neutral pixel average, tint within ±15 of the camera's
     (plain grey world turned foliage scenes magenta).
-- **Releases**: pushing a version tag that matches `Cargo.toml` (or running the Release
-  workflow by hand with a version) builds unsigned installers with cargo-packager (config
-  in `Cargo.toml`, `[package.metadata.packager]`): a per-user NSIS setup for Windows x64
-  (no administrator rights), an ad hoc signed `.app` in a `.dmg` for macOS arm64, and a
-  `.deb` and an AppImage for Linux x86_64. The release notes say how to get past each
-  system's first-launch warning. With "replace" it deletes a release of the same tag
-  first and moves the tag. The installer icons in `assets/icons/` are `assets/logo.svg`
-  rendered at 1024 px and scaled down.
+- **Releases (branch `msix`)**: this branch builds only the Microsoft Store package; the
+  installers for every system are built on `main`. `tools/build_msix.py` builds the
+  release binary, renders the tile and taskbar icons from a logo SVG (resvg-py), fills
+  `packaging/msix/AppxManifest.xml`, makes `resources.pri` and packs
+  `target/msix/ljos-<version>-x64.msix` with the Windows SDK, plus
+  `store-tile-300.png` for the listing. The package is unsigned, since the Store signs
+  it, and full trust (`runFullTrust`). Its version is `Cargo.toml`'s with a fourth part
+  of 0, which the Store reserves. The `MSIX` workflow runs on a tag `msix-<version>` or
+  by hand. It reads the identity from the repository variables `MSIX_IDENTITY_NAME`,
+  `MSIX_PUBLISHER` and `MSIX_PUBLISHER_DISPLAY_NAME` (Partner Center, Product identity)
+  and publishes the package as a release with that tag. The Store listing text and
+  screenshots are in `store/`.
+- **Logo candidates** in `assets/logo-drafts/` (`tools/gen_logo_drafts.py`): the lion in
+  profile, its mane one swoosh thinning into a light trail, flat in muted yellows and
+  browns. `build_msix.py --logo <svg>` packs any of them; the default is still
+  `assets/logo.svg`.
 - **README** is only the name and the website link; the website is the project's page.
   Third-party credits are in `NOTICE.md`.
 
