@@ -4,8 +4,7 @@ name: MSIX
 # msix-<version>. Pushing a tag such as msix-1.0.1 runs it, and so does running it by
 # hand with a version. The version must match Cargo.toml.
 #
-# The package identity comes from Partner Center, Product identity, stored as repository
-# variables: MSIX_IDENTITY_NAME, MSIX_PUBLISHER (CN=...) and MSIX_PUBLISHER_DISPLAY_NAME.
+# The package identity is Partner Center's, Product identity (Store ID 9MWHJLJP70GZ).
 on:
   push:
     tags:
@@ -32,9 +31,9 @@ jobs:
     name: Build and publish the MSIX
     runs-on: windows-latest
     env:
-      MSIX_IDENTITY_NAME: ${{ vars.MSIX_IDENTITY_NAME }}
-      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
-      MSIX_PUBLISHER_DISPLAY_NAME: ${{ vars.MSIX_PUBLISHER_DISPLAY_NAME }}
+      MSIX_IDENTITY_NAME: AndreaTorti.Ljs
+      MSIX_PUBLISHER: CN=B880C85A-4B59-4AFD-808C-E957442C4354
+      MSIX_PUBLISHER_DISPLAY_NAME: Andrea Torti
     steps:
       - name: Check out the repository
         uses: actions/checkout@v4
@@ -49,12 +48,6 @@ jobs:
             echo "::error::Version $v does not match Cargo.toml version $crate"
             exit 1
           fi
-          for k in MSIX_IDENTITY_NAME MSIX_PUBLISHER MSIX_PUBLISHER_DISPLAY_NAME; do
-            if [ -z "${!k}" ]; then
-              echo "::error::Repository variable $k is not set (Partner Center, Product identity)"
-              exit 1
-            fi
-          done
           echo "VERSION=$v" >> "$GITHUB_ENV"
           echo "TAG=msix-$v" >> "$GITHUB_ENV"
 

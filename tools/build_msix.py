@@ -7,7 +7,8 @@ Store signs it) and target/msix/store-tile-300.png for the listing.
 
 Needs the Windows SDK (makeappx, makepri). The identity comes from Partner Center,
 Product identity, through the environment: MSIX_IDENTITY_NAME, MSIX_PUBLISHER (the
-"CN=..." string) and MSIX_PUBLISHER_DISPLAY_NAME. Without them it uses local test
+"CN=..." string) and MSIX_PUBLISHER_DISPLAY_NAME (the MSIX workflow sets the Store's).
+Without them it uses local test
 values, good for `Add-AppxPackage -Register target\\msix\\stage\\AppxManifest.xml`
 (Developer Mode) but not for the Store."""
 import argparse, glob, io, os, pathlib, re, shutil, subprocess, sys
